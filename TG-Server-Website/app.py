@@ -86,6 +86,8 @@ CREEPER_ICON_PNG = (
 )
 CHAT_LIMIT = 200
 CHAT_REFRESH_SECONDS = 2
+PRESENCE_REFRESH_SECONDS = 10   # how often each open tab checks in
+ONLINE_WINDOW_SECONDS = 30      # counted as online if seen within this time
 MAX_MESSAGE_LEN = 500
 
 # Every piece of site text and design. Admins can change all of it.
@@ -212,6 +214,11 @@ def init_db() -> None:
                 option_idx INTEGER NOT NULL,
                 created_at TEXT NOT NULL,
                 PRIMARY KEY (poll_id, username)
+            );
+            CREATE TABLE IF NOT EXISTS presence (
+                session_id TEXT PRIMARY KEY,       -- one row per open browser tab
+                username   TEXT,                   -- NULL for visitors who aren't logged in
+                last_seen  TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
             """
@@ -448,6 +455,7 @@ html, body, .stApp, .stMarkdown, p, li, td, th, label, input, textarea, button {
 .tg-staff { display: flex; align-items: center; gap: 10px; padding: 7px 0; font-size: 13.5px; }
 .tg-staff img { width: 22px; height: 22px; image-rendering: pixelated; }
 .tg-staff .n { color: $text_color; }
+.tg-dot { width: 8px; height: 8px; border-radius: 50%; background: #1e8e3e; flex: none; }
 
 .tg-badge {
     display: inline-block; padding: 0 6px; border: 1px solid $accent_color;
@@ -1118,6 +1126,44 @@ def tab_voting(tab: sqlite3.Row, s: dict) -> None:
         poll_card(poll)
 
 
+# ---------------------------------------------------------------------------
+# Who's online
+# ---------------------------------------------------------------------------
+@st.fragment(run_every=PRESENCE_REFRESH_SECONDS)
+def online_panel() -> None:
+    """Record that this browser tab is open, then list everyone currently online."""
+    sid = st.session_state.setdefault("presence_id", secrets.token_hex(12))
+    now = datetime.now(timezone.utc)
+    cutoff = (now.timestamp() - ONLINE_WINDOW_SECONDS)
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO presence(session_id, username, last_seen) VALUES (?,?,?) "
+            "ON CONFLICT(session_id) DO UPDATE SET username = excluded.username, last_seen = excluded.last_seen",
+            (sid, current_user(), now.isoformat(timespec="seconds")),
+        )
+        # Forget tabs that closed more than a day ago.
+        conn.execute("DELETE FROM presence WHERE last_seen < ?",
+                     (datetime.fromtimestamp(now.timestamp() - 86400, timezone.utc).isoformat(timespec="seconds"),))
+        rows = conn.execute("SELECT username, last_seen FROM presence").fetchall()
+
+    online = [r for r in rows if datetime.fromisoformat(r["last_seen"]).timestamp() >= cutoff]
+    # A person with several tabs open is only listed once.
+    names = sorted({r["username"] for r in online if r["username"]}, key=str.lower)
+    guests = sum(1 for r in online if not r["username"])
+
+    st.subheader(f"Online now · {len(names) + guests}", anchor=False)
+    people = "".join(
+        f'<div class="tg-staff"><span class="tg-dot"></span><img src="{avatar_url(n)}" alt="">'
+        f'<span class="n">{esc(n)}{" (you)" if n == current_user() else ""}</span>{badge_html(n)}</div>'
+        for n in names
+    )
+    if guests:
+        people += (f'<div class="tg-meta" style="padding:6px 0">+ {guests} visitor'
+                   f'{"s" if guests != 1 else ""} not logged in</div>')
+    st.markdown(people or '<div class="tg-meta">Nobody else is here right now.</div>',
+                unsafe_allow_html=True)
+
+
 def rerun_chat() -> None:
     """Rerun just the chat box when possible, otherwise the whole page."""
     try:
@@ -1216,6 +1262,8 @@ def main() -> None:
 
     with st.sidebar:
         sidebar_account()
+        st.divider()
+        online_panel()
         if is_mod():
             st.divider()
             st.subheader("Admin Panel" if is_admin() else "Moderator Panel", anchor=False)
