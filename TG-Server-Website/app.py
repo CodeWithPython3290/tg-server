@@ -1200,7 +1200,7 @@ def render_tab(tab: sqlite3.Row, s: dict) -> None:
 def main() -> None:
     init_db()
     s = get_settings()
-    st.set_page_config(page_title=s["site_title"], page_icon=":material/dns:", layout="centered")
+    st.set_page_config(page_title=s["site_title"], page_icon="MHF_Creeper", layout="centered")
     st.markdown(CSS.substitute(s), unsafe_allow_html=True)
 
     with st.sidebar:
