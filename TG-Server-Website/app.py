@@ -3,6 +3,7 @@
 Run with:  streamlit run app.py
 """
 
+import base64
 import hashlib
 import hmac
 import html
@@ -73,6 +74,16 @@ def _admin_code() -> str:
 
 
 DB_PATH = Path(__file__).with_name("tg_server.db")
+
+# Browser-tab icon: a 32x32 Creeper head PNG, built into the code so it never
+# depends on another website loading.
+CREEPER_ICON_PNG = (
+    "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAABUklEQVR42mNcenY+Awzk3SmAsy25jODsQJEYONuU2xTO3sy1CM7+8eEX"
+    "nH3hyB04m4mBxmDoW8CoOVkNzjEzMoazH326C2frCunD2fdOPIazVbxF4eyvD37A2blitaNxQDxgkTMSgHMO9O+DsyVZpOBs1Xp1OPsl+0c4e13R"
+    "bjhbiksSzuZq4RqNAxLigJWNHc75/4sRzj6x5jycrV+uAmd/kHqCyCubXsDZP63+wNlzPnWPxgEJcWDL7opI+5mItK/faQ5nd1S0IQqvvwg3Hb50"
+    "AM5u3dUKZz9jejoaByTEgTSDBCLtPzgDZy9ZuBjOfrLxDVbNMZwRcLZHky2cHfE7bTQOSKkPBBThHDEuRHysX7GJoOaHqxFl0Y/033D2pDuTRuOA"
+    "hDhY+nUWnCNtKw1ni1uJwNk1MxBtVul/iLohvyYPzr5z6TmiHeWoMBoHxAMALXxWZ55o4PoAAAAASUVORK5CYII="
+)
 CHAT_LIMIT = 200
 CHAT_REFRESH_SECONDS = 2
 MAX_MESSAGE_LEN = 500
@@ -1200,7 +1211,7 @@ def render_tab(tab: sqlite3.Row, s: dict) -> None:
 def main() -> None:
     init_db()
     s = get_settings()
-    st.set_page_config(page_title=s["site_title"], page_icon="MHF_Creeper", layout="centered")
+    st.set_page_config(page_title=s["site_title"], page_icon=base64.b64decode(CREEPER_ICON_PNG), layout="centered")
     st.markdown(CSS.substitute(s), unsafe_allow_html=True)
 
     with st.sidebar:
