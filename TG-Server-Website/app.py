@@ -86,15 +86,38 @@ def _admin_code() -> str:
 
 DB_PATH = Path(__file__).with_name("tg_server.db")
 
-# Browser-tab icon: a 32x32 Creeper head PNG, built into the code so it never
-# depends on another website loading.
-CREEPER_ICON_PNG = (
-    "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAABUklEQVR42mNcenY+Awzk3SmAsy25jODsQJEYONuU2xTO3sy1CM7+8eEX"
-    "nH3hyB04m4mBxmDoW8CoOVkNzjEzMoazH326C2frCunD2fdOPIazVbxF4eyvD37A2blitaNxQDxgkTMSgHMO9O+DsyVZpOBs1Xp1OPsl+0c4e13R"
-    "bjhbiksSzuZq4RqNAxLigJWNHc75/4sRzj6x5jycrV+uAmd/kHqCyCubXsDZP63+wNlzPnWPxgEJcWDL7opI+5mItK/faQ5nd1S0IQqvvwg3Hb50"
-    "AM5u3dUKZz9jejoaByTEgTSDBCLtPzgDZy9ZuBjOfrLxDVbNMZwRcLZHky2cHfE7bTQOSKkPBBThHDEuRHysX7GJoOaHqxFl0Y/033D2pDuTRuOA"
-    "hDhY+nUWnCNtKw1ni1uJwNk1MxBtVul/iLohvyYPzr5z6TmiHeWoMBoHxAMALXxWZ55o4PoAAAAASUVORK5CYII="
-)
+# Site logo and browser-tab icon: a 3D computer monitor, drawn as an SVG so it stays sharp
+# at any size and never depends on another website loading.
+LOGO_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<defs>
+  <linearGradient id="bezel" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#3a4558"/><stop offset="1" stop-color="#151b26"/></linearGradient>
+  <linearGradient id="side" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#0d121b"/><stop offset="1" stop-color="#262f3e"/></linearGradient>
+  <linearGradient id="top" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#5b6b84"/><stop offset="1" stop-color="#3a4558"/></linearGradient>
+  <linearGradient id="screen" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#60a5fa"/><stop offset=".55" stop-color="#2563eb"/><stop offset="1" stop-color="#1e1b4b"/></linearGradient>
+  <linearGradient id="metal" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#8b97aa"/><stop offset=".5" stop-color="#cbd5e1"/><stop offset="1" stop-color="#64748b"/></linearGradient>
+  <radialGradient id="base" cx=".45" cy=".35" r=".7">
+    <stop offset="0" stop-color="#cbd5e1"/><stop offset="1" stop-color="#64748b"/></radialGradient>
+</defs>
+<ellipse cx="62" cy="114" rx="44" ry="6" fill="#000" opacity=".22"/>
+<path d="M52 82h20l4 20H48z" fill="url(#metal)"/>
+<ellipse cx="62" cy="106" rx="32" ry="7.5" fill="#475569"/>
+<ellipse cx="62" cy="104" rx="32" ry="7.5" fill="url(#base)"/>
+<path d="M104 20 L118 12 L118 72 L104 84 Z" fill="url(#side)"/>
+<path d="M18 20 L30 12 L118 12 L104 20 Z" fill="url(#top)"/>
+<rect x="8" y="20" width="96" height="64" rx="7" fill="url(#bezel)"/>
+<rect x="8.5" y="20.5" width="95" height="63" rx="6.5" fill="none" stroke="#ffffff" stroke-opacity=".12"/>
+<rect x="14" y="26" width="84" height="48" rx="3" fill="url(#screen)"/>
+<path d="M14 26 H62 L38 74 H14 Z" fill="#fff" opacity=".13"/>
+<text x="56" y="58" text-anchor="middle" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="22"
+      font-weight="800" fill="#fff" letter-spacing="1">TG</text>
+<circle cx="56" cy="79.5" r="1.6" fill="#22c55e"/>
+</svg>"""
+LOGO_DATA_URI = "data:image/svg+xml;base64," + base64.b64encode(LOGO_SVG.encode()).decode()
 CHAT_LIMIT = 200
 CHAT_REFRESH_SECONDS = 2
 PRESENCE_REFRESH_SECONDS = 10   # how often each open tab checks in
@@ -637,7 +660,8 @@ section[data-testid="stSidebar"] .tg-side-title {
     background-size: 32px 32px;
 }
 .tg-header > * { position: relative; z-index: 1; }
-.tg-logo { width: 56px; height: 56px; margin: 0 auto 16px; display: block; image-rendering: pixelated; border-radius: 6px; }
+.tg-logo { width: 84px; height: 84px; margin: 0 auto 10px; display: block;
+            filter: drop-shadow(0 10px 18px rgba(0,0,0,.35)); }
 .tg-kicker { color: $title_color; opacity: .75; font-size: 12.5px; font-weight: 600; letter-spacing: .3em;
              text-transform: uppercase; margin-bottom: 12px; }
 .tg-title {
@@ -896,7 +920,7 @@ def header(s: dict) -> None:
     subtitle = f'<p class="tg-subtitle">{esc(s["subtitle"])}</p>' if s["subtitle"].strip() else ""
     st.markdown(
         '<div class="tg-header">'
-        f'<img class="tg-logo" src="data:image/png;base64,{CREEPER_ICON_PNG}" alt="">'
+        f'<img class="tg-logo" src="{LOGO_DATA_URI}" alt="">'
         '<div class="tg-kicker">Official Eaglercraft Server</div>'
         f'<div class="tg-title">{esc(s["site_title"])}</div>{subtitle}'
         f'<div class="tg-chips">{"".join(chips)}</div></div>',
@@ -1921,7 +1945,7 @@ def render_tab(tab: sqlite3.Row, s: dict) -> None:
 def main() -> None:
     init_db()
     s = get_settings()
-    st.set_page_config(page_title=s["site_title"], page_icon=base64.b64decode(CREEPER_ICON_PNG),
+    st.set_page_config(page_title=s["site_title"], page_icon=LOGO_SVG,
                        layout="wide", initial_sidebar_state="expanded")
     st.markdown(CSS.substitute(s), unsafe_allow_html=True)
 
