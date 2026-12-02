@@ -100,6 +100,10 @@ CHAT_REFRESH_SECONDS = 2
 PRESENCE_REFRESH_SECONDS = 10   # how often each open tab checks in
 ONLINE_WINDOW_SECONDS = 30      # counted as online if seen within this time
 MAX_MESSAGE_LEN = 500
+# Spam limit for Server Chat: more than this many messages in the window = temporary chat ban.
+SPAM_MAX_MESSAGES = 50
+SPAM_WINDOW_SECONDS = 60
+SPAM_BAN_MINUTES = 15
 
 # Every piece of site text and design. Admins can change all of it.
 DEFAULT_SETTINGS = {
@@ -235,6 +239,11 @@ def init_db() -> None:
                 token_hash TEXT PRIMARY KEY,       -- SHA-256 of the cookie value
                 username   TEXT NOT NULL COLLATE NOCASE,
                 expires_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS chat_bans (
+                username   TEXT PRIMARY KEY COLLATE NOCASE,
+                until      TEXT NOT NULL,          -- UTC time the chat ban ends
+                reason     TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS presence (
                 session_id TEXT PRIMARY KEY,       -- one row per open browser tab
@@ -672,23 +681,36 @@ section[data-testid="stSidebar"] { background: $page_color; border-right: 1px so
 .tg-bar-label .mine { font-weight: 700; }
 .tg-bar { height: 10px; background: #eef2f7; border-radius: 999px; overflow: hidden; }
 .tg-bar > div { height: 100%; background: $accent_color; border-radius: 999px; }
-.tg-bar.win > div { background: #22c55e; }
+.tg-bar.win > div { background: $header_color; }
 
-/* ---- WhatsApp-style chat ---- */
-.wa { border-radius: 18px; overflow: hidden; border: 1px solid #e3e6ea;
+/* ---- Native buttons/toggles follow the site accent colour too ---- */
+[data-testid="stBaseButton-primary"], [data-testid="stBaseButton-primaryFormSubmit"] {
+    background: $accent_color !important; border-color: $accent_color !important; color: #fff !important;
+}
+[data-testid="stBaseButton-primary"]:hover, [data-testid="stBaseButton-primaryFormSubmit"]:hover {
+    filter: brightness(.92);
+}
+[data-testid="stBaseButton-secondary"]:hover, [data-testid="stBaseButton-secondaryFormSubmit"]:hover {
+    border-color: $accent_color !important; color: $accent_color !important;
+}
+
+/* ---- WhatsApp-style chat, in the site's own colours ---- */
+.wa { border-radius: 18px; overflow: hidden; border: 1px solid #e8ebf2;
       box-shadow: 0 1px 2px rgba(16,24,40,.05), 0 12px 30px -16px rgba(16,24,40,.25); }
-.wa-head { background: #008069; color: #fff; padding: 12px 16px; display: flex; align-items: center; gap: 12px; }
+.wa-head { background: linear-gradient(135deg, $header_color 0%, $accent_color 140%);
+           color: $title_color; padding: 12px 16px; display: flex; align-items: center; gap: 12px; }
 .wa-head .ic { width: 40px; height: 40px; border-radius: 50%; background: rgba(255,255,255,.2);
                display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 16px; }
 .wa-head .t { font-weight: 600; font-size: 16px; line-height: 1.2; }
 .wa-head .s { font-size: 12.5px; opacity: .85; }
 .wa-body {
     height: 500px; overflow-y: auto; display: flex; flex-direction: column-reverse;   /* stays scrolled to the newest */
-    padding: 10px 5%; background-color: #efeae2;
-    background-image: radial-gradient(rgba(0,0,0,.045) 1px, transparent 1px); background-size: 18px 18px;
+    padding: 10px 5%; background-color: color-mix(in srgb, $accent_color 5%, $background_color);
+    background-image: radial-gradient(color-mix(in srgb, $accent_color 14%, transparent) 1px, transparent 1px);
+    background-size: 18px 18px;
 }
 .wa-list { display: flex; flex-direction: column; }
-.wa-day { align-self: center; background: #fff; color: #54656f; font-size: 12px; font-weight: 500;
+.wa-day { align-self: center; background: #fff; color: #64748b; font-size: 12px; font-weight: 500;
           padding: 5px 12px; border-radius: 8px; margin: 12px 0 6px; box-shadow: 0 1px .5px rgba(11,20,26,.13); }
 .wa-row { display: flex; align-items: flex-start; gap: 6px; margin-top: 2px; }
 .wa-row.first { margin-top: 10px; }
@@ -698,18 +720,18 @@ section[data-testid="stSidebar"] { background: $page_color; border-right: 1px so
 .wa-b { position: relative; max-width: min(72%, 520px); padding: 6px 9px 7px; border-radius: 8px;
         background: #fff; color: #111b21; font-size: 14.2px; line-height: 1.4;
         box-shadow: 0 1px .5px rgba(11,20,26,.13); }
-.wa-row.me .wa-b { background: #d9fdd3; }
+.wa-row.me .wa-b { background: color-mix(in srgb, $accent_color 16%, #ffffff); }
 .wa-row.first.them .wa-b { border-top-left-radius: 0; }
 .wa-row.first.me .wa-b { border-top-right-radius: 0; }
 .wa-row.first.them .wa-b::before { content: ""; position: absolute; top: 0; left: -8px;
     border-top: 8px solid #fff; border-left: 8px solid transparent; }
 .wa-row.first.me .wa-b::before { content: ""; position: absolute; top: 0; right: -8px;
-    border-top: 8px solid #d9fdd3; border-right: 8px solid transparent; }
+    border-top: 8px solid color-mix(in srgb, $accent_color 16%, #ffffff); border-right: 8px solid transparent; }
 .wa-name { font-size: 12.8px; font-weight: 600; margin-bottom: 1px; }
 .wa-name .tg-badge { font-size: 9px; padding: 0 6px; }
 .wa-text { white-space: pre-wrap; word-wrap: break-word; overflow-wrap: anywhere; }
-.wa-time { float: right; font-size: 11px; color: #667781; margin: 7px 0 -3px 12px; white-space: nowrap; }
-.wa-empty { align-self: center; margin: auto; background: #fff8c5; color: #54656f; font-size: 12.5px;
+.wa-time { float: right; font-size: 11px; color: #64748b; margin: 7px 0 -3px 12px; white-space: nowrap; }
+.wa-empty { align-self: center; margin: auto; background: #fff; color: #64748b; font-size: 12.5px;
             padding: 8px 14px; border-radius: 8px; box-shadow: 0 1px .5px rgba(11,20,26,.13); }
 [data-testid="stChatInput"] { border-radius: 24px !important; }
 [data-testid="stChatInput"] textarea { border-radius: 24px !important; }
@@ -1478,6 +1500,42 @@ def online_panel() -> None:
                 unsafe_allow_html=True)
 
 
+# ---------------------------------------------------------------------------
+# Chat spam limit
+# ---------------------------------------------------------------------------
+def chat_ban_until(user: str) -> datetime | None:
+    """When this user's temporary chat ban ends, or None if they aren't banned."""
+    with db() as conn:
+        row = conn.execute("SELECT until FROM chat_bans WHERE username = ?", (user,)).fetchone()
+    if not row:
+        return None
+    until = datetime.fromisoformat(row["until"])
+    return until if until > datetime.now(timezone.utc) else None
+
+
+def is_spamming(user: str) -> bool:
+    """True if sending one more message would go over the limit.
+    If so, the user gets a temporary chat ban. Admins are never limited."""
+    if is_admin(user):
+        return False
+    now = datetime.now(timezone.utc)
+    since = (now - timedelta(seconds=SPAM_WINDOW_SECONDS)).isoformat(timespec="seconds")
+    with db() as conn:
+        recent = conn.execute(
+            "SELECT COUNT(*) FROM chat WHERE username = ? AND channel = 'server' AND created_at >= ?",
+            (user, since),
+        ).fetchone()[0]
+        if recent < SPAM_MAX_MESSAGES:
+            return False
+        until = (now + timedelta(minutes=SPAM_BAN_MINUTES)).isoformat(timespec="seconds")
+        conn.execute(
+            "INSERT INTO chat_bans(username, until, reason) VALUES (?,?,?) "
+            "ON CONFLICT(username) DO UPDATE SET until = excluded.until, reason = excluded.reason",
+            (user, until, f"Sent more than {SPAM_MAX_MESSAGES} messages in {SPAM_WINDOW_SECONDS} seconds"),
+        )
+    return True
+
+
 def rerun_chat() -> None:
     """Rerun just the chat box when possible, otherwise the whole page."""
     try:
@@ -1574,13 +1632,39 @@ def chat_room(channel: str) -> None:
                     conn.execute("DELETE FROM chat WHERE id = ?", (pick,))
                 rerun_chat()
 
+    # Admins: see and lift temporary spam bans.
+    if is_admin() and channel == "server":
+        with db() as conn:
+            bans = conn.execute("SELECT username, until FROM chat_bans WHERE until > ? ORDER BY until",
+                                (now_iso(),)).fetchall()
+        if bans:
+            with st.expander(f"Chat bans ({len(bans)})", icon=":material/timer:"):
+                for b in bans:
+                    c1, c2 = st.columns([4, 1])
+                    c1.markdown(f"**{esc(b['username'])}** · muted until "
+                                f"{fmt_time(b['until']).split(' · ')[1]}")
+                    if c2.button("Lift", key=f"lift_{b['username']}", use_container_width=True):
+                        with db() as conn:
+                            conn.execute("DELETE FROM chat_bans WHERE username = ?", (b["username"],))
+                        rerun_chat()
+
     if not user:
         st.info(s["chat_login_text"] or "Log in to chat.", icon=":material/lock:")
     elif channel == "server" and player_rank(user) == "Banned" and not is_admin():
         st.error("You are banned and can't send messages.", icon=":material/block:")
+    elif channel == "server" and (ban_end := chat_ban_until(user)):
+        st.error(
+            f"You're muted from Server Chat until {fmt_time(ban_end.isoformat()).split(' · ')[1]} "
+            f"for sending more than {SPAM_MAX_MESSAGES} messages in a minute.",
+            icon=":material/timer:",
+        )
     else:
         msg = st.chat_input(f"Message as {user}…", max_chars=MAX_MESSAGE_LEN, key=f"chat_input_{channel}")
         if msg and msg.strip():
+            if channel == "server" and is_spamming(user):
+                st.toast(f"Slow down! You're muted from Server Chat for {SPAM_BAN_MINUTES} minutes.",
+                         icon=":material/timer:")
+                rerun_chat()
             with db() as conn:
                 conn.execute(
                     "INSERT INTO chat(username, message, created_at, channel) VALUES (?,?,?,?)",
