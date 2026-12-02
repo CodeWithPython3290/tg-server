@@ -107,6 +107,11 @@ SPAM_BAN_MINUTES = 15
 # Only these accounts may lift a chat ban early (other admins can see bans but not lift them).
 BAN_LIFTERS = {"Shriram22"}
 
+# One-time maintenance reset: every account except these is removed. People whose
+# account was removed see RESET_MESSAGE and can sign up again with the same name.
+KEEP_ACCOUNTS = {"Shriram22", "TaranTHEPRO", "CHONGYUN", "CHONGYUN_alt"}
+RESET_MESSAGE = "Your account info was reset for maintenance. Please sign up again."
+
 # Every piece of site text and design. Admins can change all of it.
 DEFAULT_SETTINGS = {
     # Header
@@ -254,6 +259,10 @@ def init_db() -> None:
                 last_seen  TEXT NOT NULL,
                 PRIMARY KEY (username, fp)
             );
+            CREATE TABLE IF NOT EXISTS reset_accounts (
+                username TEXT PRIMARY KEY COLLATE NOCASE,   -- removed in the maintenance reset
+                reset_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS presence (
                 session_id TEXT PRIMARY KEY,       -- one row per open browser tab
                 username   TEXT,                   -- NULL for visitors who aren't logged in
@@ -303,6 +312,19 @@ def init_db() -> None:
         conn.execute("UPDATE settings SET value = ? WHERE key = 'chat_login_text' AND value = ?",
                      (DEFAULT_SETTINGS["chat_login_text"],
                       "Log in or create an account in the Log in / Sign up tab to join the chat."))
+
+        # One-time maintenance reset: remove every account not in KEEP_ACCOUNTS.
+        # Their remember-me tokens are kept on purpose so we can tell them what happened.
+        if not conn.execute("SELECT 1 FROM meta WHERE key = 'account_reset_v1'").fetchone():
+            keep = {k.lower() for k in KEEP_ACCOUNTS}
+            removed = [r["username"] for r in conn.execute("SELECT username FROM users")
+                       if r["username"].lower() not in keep]
+            for name in removed:
+                conn.execute("INSERT OR REPLACE INTO reset_accounts(username, reset_at) VALUES (?,?)",
+                             (name, now_iso()))
+                conn.execute("DELETE FROM users WHERE username = ?", (name,))
+                conn.execute("DELETE FROM presence WHERE username = ?", (name,))
+            conn.execute("INSERT INTO meta(key, value) VALUES ('account_reset_v1', ?)", (now_iso(),))
 
         # One-time clean-up of the starter text from an older version.
         if not conn.execute("SELECT 1 FROM meta WHERE key = 'v3_cleanup'").fetchone():
@@ -429,6 +451,9 @@ def register(username: str, password: str, admin_code: str) -> str | None:
             )
     except sqlite3.IntegrityError:
         return "That username is already taken."
+    with db() as conn:   # signed up again after the maintenance reset
+        conn.execute("DELETE FROM reset_accounts WHERE username = ?", (username,))
+    st.session_state.pop("reset_notice", None)
     return None
 
 
@@ -438,6 +463,30 @@ def login(username: str, password: str) -> str | None:
             "SELECT username, pw_hash, salt FROM users WHERE username = ?", (username.strip(),)
         ).fetchone()
     if row and hmac.compare_digest(row["pw_hash"], hash_pw(password, row["salt"])):
+        return row["username"]
+    return None
+
+
+def was_reset(username: str | None) -> bool:
+    """True if this name's account was removed in the maintenance reset (and not re-created)."""
+    if not username:
+        return False
+    with db() as conn:
+        return bool(conn.execute(
+            "SELECT 1 FROM reset_accounts r WHERE r.username = ? "
+            "AND NOT EXISTS (SELECT 1 FROM users u WHERE u.username = r.username)",
+            (username.strip(),)).fetchone())
+
+
+def reset_user_for_token(token: str | None) -> str | None:
+    """If a remember-me cookie belongs to a reset account, return that name (and forget the token)."""
+    if not isinstance(token, str) or not token:
+        return None
+    with db() as conn:
+        row = conn.execute("SELECT username FROM remember_tokens WHERE token_hash = ?",
+                           (_token_hash(token),)).fetchone()
+    if row and was_reset(row["username"]):
+        forget_token(token)
         return row["username"]
     return None
 
@@ -880,6 +929,8 @@ def sidebar_panel(s: dict) -> None:
             log_out()
             st.rerun()
     else:
+        if st.session_state.get("reset_notice"):
+            st.error(RESET_MESSAGE, icon=":material/restart_alt:")
         login_forms()
 
     st.divider()
@@ -908,6 +959,9 @@ def login_forms() -> None:
                 if name:
                     log_in(name, remember)
                     st.rerun()
+                elif was_reset(u):
+                    st.session_state["reset_notice"] = u.strip()
+                    st.error(RESET_MESSAGE, icon=":material/restart_alt:")
                 else:
                     st.error("Wrong username or password.")
     with c_signup:
@@ -1871,11 +1925,20 @@ def main() -> None:
                        layout="wide", initial_sidebar_state="expanded")
     st.markdown(CSS.substitute(s), unsafe_allow_html=True)
 
+    # Someone still logged in as an account that was removed in the maintenance reset.
+    if current_user() and was_reset(current_user()):
+        st.session_state["reset_notice"] = st.session_state.pop("user")
+        st.session_state["cookie_action"] = ("clear", None)
+
     # "Remember me": log back in from the browser cookie on a fresh visit.
     if "user" not in st.session_state and not st.session_state.get("logged_out"):
-        remembered = user_from_token(st.context.cookies.get(REMEMBER_COOKIE))
+        cookie = st.context.cookies.get(REMEMBER_COOKIE)
+        remembered = user_from_token(cookie)
         if remembered:
             st.session_state["user"] = remembered
+        elif (reset_name := reset_user_for_token(cookie)):
+            st.session_state["reset_notice"] = reset_name
+            st.session_state["cookie_action"] = ("clear", None)
 
     if current_user():
         record_login_fingerprint(current_user())   # for the admins' alt account check
@@ -1885,6 +1948,8 @@ def main() -> None:
         sidebar_panel(s)
 
     header(s)
+    if st.session_state.get("reset_notice") and not current_user():
+        st.warning(f"**{st.session_state['reset_notice']}** — {RESET_MESSAGE}", icon=":material/restart_alt:")
 
     # Site tabs, plus an Account tab (head, profile, password) for logged-in users.
     tabs = get_tabs()
