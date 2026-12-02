@@ -104,6 +104,8 @@ MAX_MESSAGE_LEN = 500
 SPAM_MAX_MESSAGES = 20
 SPAM_WINDOW_SECONDS = 30
 SPAM_BAN_MINUTES = 15
+# Only these accounts may lift a chat ban early (other admins can see bans but not lift them).
+BAN_LIFTERS = {"Shriram22"}
 
 # Every piece of site text and design. Admins can change all of it.
 DEFAULT_SETTINGS = {
@@ -124,7 +126,7 @@ DEFAULT_SETTINGS = {
     "show_staff_box": "1",
     # Misc text
     "empty_text": "Nothing here yet.",
-    "chat_login_text": "Log in or create an account in the sidebar to join the chat.",
+    "chat_login_text": "Log in or create an account in the Log in / Sign up tab to join the chat.",
     "footer_text": "© 2026 TG Server · Eaglercraft 1.8 – 1.21",
     "disclaimer": "Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.",
     "show_section_titles": "1",
@@ -290,6 +292,10 @@ def init_db() -> None:
                              (DEFAULT_SETTINGS[key], key, old))
             conn.execute("INSERT INTO meta(key, value) VALUES ('design_v2', ?)", (now_iso(),))
         conn.execute("DELETE FROM remember_tokens WHERE expires_at < ?", (now_iso(),))
+        # The sidebar is gone: update the old default sign-in message that mentioned it.
+        conn.execute("UPDATE settings SET value = ? WHERE key = 'chat_login_text' AND value = ?",
+                     (DEFAULT_SETTINGS["chat_login_text"],
+                      "Log in or create an account in the sidebar to join the chat."))
 
         # One-time clean-up of the starter text from an older version.
         if not conn.execute("SELECT 1 FROM meta WHERE key = 'v3_cleanup'").fetchone():
@@ -545,240 +551,192 @@ def can_edit_tab(tab: sqlite3.Row) -> bool:
 # ---------------------------------------------------------------------------
 CSS = Template("""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Outfit:wght@600;700;800;900&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Merriweather:wght@400;700;900&family=Source+Sans+3:wght@400;500;600;700&display=swap');
 
 html, body, .stApp, .stMarkdown, p, li, td, th, label, input, textarea, button {
-    font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif !important;
+    font-family: 'Source Sans 3', 'Segoe UI', Roboto, Arial, sans-serif !important;
 }
 .stApp { background: $background_color; }
-#MainMenu, footer, [data-testid="stDecoration"] { visibility: hidden; }
-.block-container { max-width: 1080px !important; padding: 64px 28px 48px !important; }
-[data-testid="stHeader"] { background: transparent !important; }
-@media (max-width: 760px) { .block-container { padding: 12px 16px 32px !important; } }
 
-/* ---- Hero ---- */
-@keyframes tg-float { 0%,100% { transform: translate(0,0) scale(1); } 50% { transform: translate(30px,-20px) scale(1.08); } }
-@keyframes tg-shine { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }
-@keyframes tg-pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(34,197,94,.55); } 70% { box-shadow: 0 0 0 7px rgba(34,197,94,0); } }
-@keyframes tg-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+/* Full-width page: no sidebar, no Streamlit toolbar */
+section[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"],
+[data-testid="stSidebarCollapseButton"], [data-testid="stHeader"], [data-testid="stToolbar"],
+#MainMenu, footer, [data-testid="stDecoration"] { display: none !important; }
+.block-container { max-width: none !important; padding: 0 56px 48px !important; }
+@media (max-width: 760px) { .block-container { padding: 0 16px 32px !important; } }
 
+/* ---- Header band (full width, flat) ---- */
 .tg-header {
-    position: relative; overflow: hidden; isolation: isolate;
-    border-radius: 26px; padding: 64px 32px 54px; margin-bottom: 22px; text-align: center;
-    background: linear-gradient(150deg, $header_color 0%, color-mix(in srgb, $header_color 70%, $accent_color) 55%, $accent_color 130%);
-    box-shadow: 0 30px 60px -30px color-mix(in srgb, $header_color 80%, transparent),
-                inset 0 1px 0 rgba(255,255,255,.12);
+    position: relative; margin: -1rem -56px 0; padding: 56px 56px 46px; text-align: center;
+    background: linear-gradient(160deg, $header_color 0%, color-mix(in srgb, $header_color 78%, $accent_color) 100%);
+    border-bottom: 4px solid $accent_color;
 }
-.tg-header .blob { position: absolute; border-radius: 50%; filter: blur(60px); opacity: .55; z-index: -1;
-                   animation: tg-float 14s ease-in-out infinite; }
-.tg-header .b1 { width: 380px; height: 380px; left: -90px; top: -160px; background: $accent_color; }
-.tg-header .b2 { width: 300px; height: 300px; right: -70px; bottom: -150px;
-                 background: color-mix(in srgb, $accent_color 55%, #a855f7); animation-delay: -6s; }
-.tg-header::after {   /* faint block grid, fading out at the edges */
-    content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; opacity: .09;
+.tg-header::after {   /* faint block grid */
+    content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .06;
     background-image: linear-gradient(#fff 1px, transparent 1px), linear-gradient(90deg, #fff 1px, transparent 1px);
     background-size: 32px 32px;
-    -webkit-mask-image: radial-gradient(ellipse at center, #000 30%, transparent 75%);
-            mask-image: radial-gradient(ellipse at center, #000 30%, transparent 75%);
 }
-.tg-header > *:not(.blob) { animation: tg-rise .6s ease-out both; }
-.tg-logo {
-    width: 64px; height: 64px; margin: 0 auto 18px; border-radius: 18px; padding: 8px;
-    background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.22);
-    box-shadow: 0 10px 30px -8px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.2);
-    backdrop-filter: blur(8px);
-}
-.tg-logo img { width: 100%; height: 100%; border-radius: 8px; image-rendering: pixelated; display: block; }
-.tg-kicker { color: $title_color; opacity: .7; font-size: 12px; font-weight: 700; letter-spacing: .32em;
-             text-transform: uppercase; margin-bottom: 10px; }
+.tg-header > * { position: relative; z-index: 1; }
+.tg-logo { width: 56px; height: 56px; margin: 0 auto 16px; display: block; image-rendering: pixelated; border-radius: 6px; }
+.tg-kicker { color: $title_color; opacity: .75; font-size: 12.5px; font-weight: 600; letter-spacing: .3em;
+             text-transform: uppercase; margin-bottom: 12px; }
 .tg-title {
-    font-family: 'Outfit', 'Inter', sans-serif !important;
-    font-size: ${title_size}px; font-weight: 900; line-height: .98; letter-spacing: -0.035em; margin: 0;
-    background: linear-gradient(100deg, $title_color 0%, $title_color 35%,
-                color-mix(in srgb, $title_color 55%, $accent_color) 50%, $title_color 65%, $title_color 100%);
-    background-size: 200% auto; -webkit-background-clip: text; background-clip: text; color: transparent;
-    animation: tg-rise .6s ease-out both, tg-shine 6s linear infinite;
-    filter: drop-shadow(0 6px 24px rgba(0,0,0,.35));
+    font-family: 'Merriweather', Georgia, 'Times New Roman', serif !important;
+    font-size: ${title_size}px; font-weight: 900; color: $title_color; line-height: 1.05;
+    letter-spacing: -0.01em; margin: 0;
 }
-.tg-header p.tg-subtitle { color: $title_color !important; opacity: .82; font-size: 17.5px !important;
-                           margin: 16px auto 0; max-width: 640px; line-height: 1.55; }
-.tg-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 24px; }
+.tg-header p.tg-subtitle { color: $title_color !important; opacity: .85; font-size: 18px !important;
+                           margin: 14px auto 0; max-width: 680px; line-height: 1.55; }
+.tg-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 22px; }
 .tg-pill {
-    display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px;
-    border-radius: 999px; background: rgba(255,255,255,.11); border: 1px solid rgba(255,255,255,.22);
-    color: $title_color; font-size: 12.5px; font-weight: 600; letter-spacing: .06em;
-    backdrop-filter: blur(8px); box-shadow: inset 0 1px 0 rgba(255,255,255,.15);
+    display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 4px;
+    border: 1px solid rgba(255,255,255,.35); color: $title_color;
+    font-size: 13px; font-weight: 600; letter-spacing: .04em;
 }
-.tg-pill .live { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; animation: tg-pulse 2s infinite; }
-.tg-pill code { background: none; color: inherit; font-size: 12.5px; padding: 0; font-weight: 700; }
+.tg-pill .live { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; }
+.tg-pill code { background: none; color: inherit; font-size: 13px; padding: 0; font-weight: 700; }
 @media (max-width: 760px) {
-    .tg-header { padding: 40px 18px 34px; border-radius: 20px; }
-    .tg-title { font-size: calc(${title_size}px * .62); }
-    .tg-logo { width: 52px; height: 52px; }
-}
-@media (prefers-reduced-motion: reduce) {
-    .tg-header .blob, .tg-title, .tg-header > *, .tg-pill .live { animation: none !important; }
+    .tg-header { margin: -1rem -16px 0; padding: 36px 16px 30px; }
+    .tg-title { font-size: calc(${title_size}px * .6); }
 }
 
 /* ---- Text ---- */
 .stMarkdown p, .stMarkdown li { font-size: ${text_size}px; line-height: 1.7; color: $text_color; }
-.stMarkdown h1, .stMarkdown h2, .stMarkdown h3, .stMarkdown h4 { color: $heading_color !important; letter-spacing: -0.01em; }
+.stMarkdown h1, .stMarkdown h2, .stMarkdown h3, .stMarkdown h4, h1, h2, h3 {
+    font-family: 'Merriweather', Georgia, serif !important; color: $heading_color !important;
+}
 .tg-section-title {
-    display: flex; align-items: center; gap: 12px;
-    font-family: 'Outfit', 'Inter', sans-serif; font-size: 28px; font-weight: 800; color: $heading_color;
-    margin: 6px 0 18px; letter-spacing: -0.02em;
+    font-family: 'Merriweather', Georgia, serif; font-size: 26px; font-weight: 700; color: $heading_color;
+    margin: 8px 0 18px; padding-bottom: 10px; border-bottom: 1px solid #dfe3ea;
 }
-.tg-section-title::before {
-    content: ""; width: 6px; height: 26px; border-radius: 6px;
-    background: linear-gradient(180deg, $accent_color, color-mix(in srgb, $accent_color 40%, #a855f7));
-}
-.tg-card { transition: transform .18s ease, box-shadow .18s ease; }
-.tg-card:hover { transform: translateY(-2px); box-shadow: 0 2px 4px rgba(16,24,40,.05), 0 16px 32px -14px rgba(16,24,40,.22); }
 
-/* ---- Tabs: segmented pill bar ---- */
+/* ---- Tabs: flat navigation bar spanning the page ---- */
 .stTabs [role="tablist"] {
-    display: inline-flex !important; width: auto !important; max-width: 100%; flex-wrap: wrap;
-    gap: 4px; padding: 5px; background: $page_color; border-radius: 14px; border: 1px solid #e8ebf2 !important;
-    box-shadow: 0 1px 2px rgba(16,24,40,.05), 0 4px 12px -6px rgba(16,24,40,.10);
+    gap: 4px; flex-wrap: wrap; background: $page_color; border-bottom: 1px solid #dfe3ea !important;
+    margin: 0 -56px; padding: 0 56px;
 }
-.stTabs [role="tablist"]::after, .stTabs [role="tablist"]::before { display: none !important; }
-.stTabs [role="tablist"] + *, .stTabs [data-orientation="horizontal"] { border-bottom: none !important; box-shadow: none !important; }
+@media (max-width: 760px) { .stTabs [role="tablist"] { margin: 0 -16px; padding: 0 16px; } }
 .stTabs [role="tab"] {
-    padding: 8px 16px !important; border-radius: 10px !important; height: auto !important;
-    background: transparent; transition: background .15s, color .15s; cursor: pointer;
+    padding: 14px 16px !important; height: auto !important; border-radius: 0 !important;
+    border-bottom: 3px solid transparent; background: transparent; cursor: pointer;
 }
-.stTabs [role="tab"] p { font-size: 14.5px !important; font-weight: 600 !important; color: #64748b !important; }
-.stTabs [role="tab"]:hover { background: rgba(100,116,139,.09); }
+.stTabs [role="tab"] p { font-size: 15px !important; font-weight: 600 !important; color: #5b6472 !important; }
 .stTabs [role="tab"]:hover p { color: $heading_color !important; }
-.stTabs [role="tab"][aria-selected="true"] { background: $accent_color !important; }
-.stTabs [role="tab"][aria-selected="true"] p,
-.stTabs [role="tab"][aria-selected="true"] span { color: #fff !important; }
+.stTabs [role="tab"][aria-selected="true"] { border-bottom-color: $accent_color; }
+.stTabs [role="tab"][aria-selected="true"] p { color: $heading_color !important; }
 .stTabs .react-aria-SelectionIndicator { display: none !important; }
-.stTabs [role="tabpanel"] { padding-top: 18px; }
+.stTabs [role="tabpanel"] { padding-top: 26px; }
+/* Tabs inside a tab (e.g. Server Chat / Staff Chat) stay compact */
+.stTabs .stTabs [role="tablist"] { margin: 0; padding: 0; background: transparent; }
 
-/* ---- Cards ---- */
-.tg-card, [data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"]) {
-    border-radius: 16px !important;
-}
+/* ---- Cards: flat, bordered ---- */
 .tg-card {
-    background: $page_color; border-radius: 16px; padding: 16px 18px; margin-bottom: 16px;
-    box-shadow: 0 1px 2px rgba(16,24,40,.05), 0 8px 24px -12px rgba(16,24,40,.12); border: 1px solid #e8ebf2;
+    background: $page_color; border: 1px solid #dfe3ea; border-radius: 6px; padding: 16px 18px; margin-bottom: 16px;
 }
 .tg-card h4 {
-    margin: 0 0 6px !important; padding: 0 !important; line-height: 1.4 !important;
-    font-size: 11.5px !important; font-weight: 700; color: #64748b !important;
-    letter-spacing: .1em; text-transform: uppercase;
+    margin: 0 0 8px !important; padding: 0 !important; line-height: 1.4 !important;
+    font-family: 'Source Sans 3', sans-serif !important; font-size: 12px !important; font-weight: 700;
+    color: #5b6472 !important; letter-spacing: .12em; text-transform: uppercase;
 }
-[data-testid="stVerticalBlockBorderWrapper"] {
-    border-radius: 16px !important; border-color: #e8ebf2 !important; background: $page_color;
-    box-shadow: 0 1px 2px rgba(16,24,40,.04);
-}
+[data-testid="stVerticalBlockBorderWrapper"] { border-radius: 6px !important; border-color: #dfe3ea !important; background: $page_color; }
 .tg-row { display: flex; justify-content: space-between; padding: 9px 0;
-          border-bottom: 1px solid #eef1f6; font-size: 13.5px; gap: 10px; }
+          border-bottom: 1px solid #eef1f5; font-size: 14px; gap: 10px; }
 .tg-row:last-child { border-bottom: none; }
-.tg-row .k { color: #64748b; }
+.tg-row .k { color: #5b6472; }
 .tg-row .val { color: $text_color; font-weight: 600; text-align: right; word-break: break-all; }
-.tg-staff { display: flex; align-items: center; gap: 10px; padding: 6px 0; font-size: 13.5px; }
-.tg-staff img { width: 26px; height: 26px; border-radius: 8px; image-rendering: pixelated; }
+.tg-staff { display: flex; align-items: center; gap: 10px; padding: 6px 0; font-size: 14px; }
+.tg-staff img { width: 26px; height: 26px; border-radius: 4px; image-rendering: pixelated; }
 .tg-staff .n { color: $text_color; font-weight: 500; }
-.tg-dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; flex: none;
-          box-shadow: 0 0 0 3px rgba(34,197,94,.18); }
+.tg-dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; flex: none; }
 
 .tg-badge {
-    display: inline-block; padding: 1px 8px; border-radius: 999px; margin-left: 6px; vertical-align: middle;
-    font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
-    color: $accent_color; background: color-mix(in srgb, $accent_color 12%, transparent);
-    border: 1px solid color-mix(in srgb, $accent_color 30%, transparent);
+    display: inline-block; padding: 0 7px; border-radius: 3px; margin-left: 6px; vertical-align: middle;
+    font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
+    color: $accent_color; border: 1px solid color-mix(in srgb, $accent_color 45%, transparent);
 }
-.tg-meta { font-size: 12.5px; color: #64748b; }
-.tg-empty { color: #94a3b8; padding: 3rem 0; text-align: center; }
-.tg-footer { margin-top: 48px; text-align: center; font-size: 12px; color: #94a3b8; line-height: 1.7; }
+.tg-meta { font-size: 13px; color: #5b6472; }
+.tg-empty { color: #8a93a3; padding: 3rem 0; text-align: center; font-style: italic; }
+.tg-footer { margin: 48px -56px -48px; padding: 22px 56px; text-align: center; font-size: 12.5px;
+             color: #8a93a3; line-height: 1.7; border-top: 1px solid #dfe3ea; background: $page_color; }
 
 /* ---- Widgets ---- */
-.stButton button, .stFormSubmitButton button, [data-testid="stPopover"] button { border-radius: 10px !important; font-weight: 600; }
-.stTextInput input, .stTextArea textarea, [data-baseweb="select"] > div { border-radius: 10px !important; }
-[data-testid="stExpander"] details { border-radius: 14px !important; border-color: #e8ebf2 !important; background: $page_color; }
-section[data-testid="stSidebar"] { background: $page_color; border-right: 1px solid #e8ebf2; }
-
-/* ---- Active players ---- */
-.tg-players { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 14px;
-              background: $page_color; border: 1px solid #e8ebf2; border-radius: 14px; overflow: hidden; }
-.tg-players th { text-align: left; background: #f8fafc; color: #64748b; font-size: 11.5px; font-weight: 700;
-                 text-transform: uppercase; letter-spacing: .08em; padding: 11px 14px; border-bottom: 1px solid #e8ebf2; }
-.tg-players td { padding: 10px 14px; border-bottom: 1px solid #f1f4f9; color: $text_color; vertical-align: middle; }
-.tg-players tr:last-child td { border-bottom: none; }
-.tg-players td img { width: 26px; height: 26px; border-radius: 8px; image-rendering: pixelated; vertical-align: middle; margin-right: 10px; }
-.tg-rank { display: inline-block; padding: 3px 10px; border-radius: 999px; color: #fff;
-           font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
-.tg-banned { text-decoration: line-through; color: #94a3b8 !important; }
-.tg-counts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
-.tg-counts span { font-size: 12.5px; background: $page_color; border: 1px solid #e8ebf2;
-                  border-radius: 999px; padding: 4px 12px 4px 4px; color: $text_color; }
-
-/* ---- Voting ---- */
-.tg-poll-tag { display: inline-block; font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
-               padding: 3px 10px; margin-right: 6px; border-radius: 999px; background: #f1f5f9; color: #475569; }
-.tg-poll-tag.staff { background: color-mix(in srgb, $accent_color 12%, transparent); color: $accent_color; }
-.tg-poll-tag.closed { background: #0f172a; color: #fff; }
-.tg-bar-row { margin: 12px 0; }
-.tg-bar-label { display: flex; justify-content: space-between; font-size: 13.5px; color: $text_color; margin-bottom: 6px; }
-.tg-bar-label .mine { font-weight: 700; }
-.tg-bar { height: 10px; background: #eef2f7; border-radius: 999px; overflow: hidden; }
-.tg-bar > div { height: 100%; background: $accent_color; border-radius: 999px; }
-.tg-bar.win > div { background: $header_color; }
-
-/* ---- Native buttons/toggles follow the site accent colour too ---- */
+.stButton button, .stFormSubmitButton button { border-radius: 4px !important; font-weight: 600; }
+.stTextInput input, .stTextArea textarea, [data-baseweb="select"] > div { border-radius: 4px !important; }
+[data-testid="stExpander"] details { border-radius: 6px !important; border-color: #dfe3ea !important; background: $page_color; }
 [data-testid="stBaseButton-primary"], [data-testid="stBaseButton-primaryFormSubmit"] {
     background: $accent_color !important; border-color: $accent_color !important; color: #fff !important;
 }
-[data-testid="stBaseButton-primary"]:hover, [data-testid="stBaseButton-primaryFormSubmit"]:hover {
-    filter: brightness(.92);
-}
+[data-testid="stBaseButton-primary"]:hover, [data-testid="stBaseButton-primaryFormSubmit"]:hover { filter: brightness(.92); }
 [data-testid="stBaseButton-secondary"]:hover, [data-testid="stBaseButton-secondaryFormSubmit"]:hover {
     border-color: $accent_color !important; color: $accent_color !important;
 }
 
-/* ---- WhatsApp-style chat, in the site's own colours ---- */
-.wa { border-radius: 18px; overflow: hidden; border: 1px solid #e8ebf2;
-      box-shadow: 0 1px 2px rgba(16,24,40,.05), 0 12px 30px -16px rgba(16,24,40,.25); }
-.wa-head { background: linear-gradient(135deg, $header_color 0%, $accent_color 140%);
-           color: $title_color; padding: 12px 16px; display: flex; align-items: center; gap: 12px; }
-.wa-head .ic { width: 40px; height: 40px; border-radius: 50%; background: rgba(255,255,255,.2);
-               display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 16px; }
-.wa-head .t { font-weight: 600; font-size: 16px; line-height: 1.2; }
-.wa-head .s { font-size: 12.5px; opacity: .85; }
+/* ---- Active players ---- */
+.tg-players { width: 100%; border-collapse: collapse; font-size: 14.5px; background: $page_color; border: 1px solid #dfe3ea; }
+.tg-players th { text-align: left; background: #f5f7fa; color: #5b6472; font-size: 12px; font-weight: 700;
+                 text-transform: uppercase; letter-spacing: .1em; padding: 11px 14px; border-bottom: 1px solid #dfe3ea; }
+.tg-players td { padding: 10px 14px; border-bottom: 1px solid #eef1f5; color: $text_color; vertical-align: middle; }
+.tg-players td img { width: 26px; height: 26px; border-radius: 4px; image-rendering: pixelated; vertical-align: middle; margin-right: 10px; }
+.tg-rank { display: inline-block; padding: 2px 10px; border-radius: 3px; color: #fff;
+           font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.tg-banned { text-decoration: line-through; color: #8a93a3 !important; }
+.tg-counts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.tg-counts span { font-size: 13px; background: $page_color; border: 1px solid #dfe3ea;
+                  border-radius: 4px; padding: 4px 12px 4px 4px; color: $text_color; }
+
+/* ---- Voting ---- */
+.tg-poll-tag { display: inline-block; font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+               padding: 2px 9px; margin-right: 6px; border-radius: 3px; border: 1px solid #dfe3ea; color: #5b6472; }
+.tg-poll-tag.staff { border-color: $accent_color; color: $accent_color; }
+.tg-poll-tag.closed { background: $header_color; border-color: $header_color; color: #fff; }
+.tg-bar-row { margin: 12px 0; }
+.tg-bar-label { display: flex; justify-content: space-between; font-size: 14px; color: $text_color; margin-bottom: 6px; }
+.tg-bar-label .mine { font-weight: 700; }
+.tg-bar { height: 10px; background: #eef1f5; border-radius: 2px; overflow: hidden; }
+.tg-bar > div { height: 100%; background: $accent_color; }
+.tg-bar.win > div { background: $header_color; }
+
+/* ---- Chat (WhatsApp layout, site colours) ---- */
+.wa { border: 1px solid #dfe3ea; border-radius: 6px; overflow: hidden; }
+.wa-head { background: $header_color; color: $title_color; padding: 12px 16px; display: flex; align-items: center; gap: 12px; }
+.wa-head .ic { width: 38px; height: 38px; border-radius: 50%; background: rgba(255,255,255,.16);
+               display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 16px;
+               font-family: 'Merriweather', Georgia, serif; }
+.wa-head .t { font-weight: 700; font-size: 16px; line-height: 1.2; }
+.wa-head .s { font-size: 13px; opacity: .85; }
 .wa-body {
-    height: 500px; overflow-y: auto; display: flex; flex-direction: column-reverse;   /* stays scrolled to the newest */
-    padding: 10px 5%; background-color: color-mix(in srgb, $accent_color 5%, $background_color);
-    background-image: radial-gradient(color-mix(in srgb, $accent_color 14%, transparent) 1px, transparent 1px);
+    height: 520px; overflow-y: auto; display: flex; flex-direction: column-reverse;   /* stays scrolled to the newest */
+    padding: 10px 4%; background-color: color-mix(in srgb, $accent_color 4%, $background_color);
+    background-image: radial-gradient(color-mix(in srgb, $accent_color 12%, transparent) 1px, transparent 1px);
     background-size: 18px 18px;
 }
 .wa-list { display: flex; flex-direction: column; }
-.wa-day { align-self: center; background: #fff; color: #64748b; font-size: 12px; font-weight: 500;
-          padding: 5px 12px; border-radius: 8px; margin: 12px 0 6px; box-shadow: 0 1px .5px rgba(11,20,26,.13); }
+.wa-day { align-self: center; background: #fff; color: #5b6472; font-size: 12.5px; font-weight: 600;
+          padding: 4px 12px; border-radius: 4px; margin: 12px 0 6px; border: 1px solid #e3e7ee; }
 .wa-row { display: flex; align-items: flex-start; gap: 6px; margin-top: 2px; }
 .wa-row.first { margin-top: 10px; }
 .wa-row.me { justify-content: flex-end; }
 .wa-av { width: 28px; height: 28px; border-radius: 50%; image-rendering: pixelated; flex: none; }
 .wa-av.blank { visibility: hidden; }
-.wa-b { position: relative; max-width: min(72%, 520px); padding: 6px 9px 7px; border-radius: 8px;
-        background: #fff; color: #111b21; font-size: 14.2px; line-height: 1.4;
-        box-shadow: 0 1px .5px rgba(11,20,26,.13); }
-.wa-row.me .wa-b { background: color-mix(in srgb, $accent_color 16%, #ffffff); }
+.wa-b { position: relative; max-width: min(70%, 620px); padding: 6px 9px 7px; border-radius: 7px;
+        background: #fff; color: #111b21; font-size: 14.5px; line-height: 1.45; box-shadow: 0 1px .5px rgba(11,20,26,.12); }
+.wa-row.me .wa-b { background: color-mix(in srgb, $accent_color 14%, #ffffff); }
 .wa-row.first.them .wa-b { border-top-left-radius: 0; }
 .wa-row.first.me .wa-b { border-top-right-radius: 0; }
 .wa-row.first.them .wa-b::before { content: ""; position: absolute; top: 0; left: -8px;
     border-top: 8px solid #fff; border-left: 8px solid transparent; }
 .wa-row.first.me .wa-b::before { content: ""; position: absolute; top: 0; right: -8px;
-    border-top: 8px solid color-mix(in srgb, $accent_color 16%, #ffffff); border-right: 8px solid transparent; }
-.wa-name { font-size: 12.8px; font-weight: 600; margin-bottom: 1px; }
-.wa-name .tg-badge { font-size: 9px; padding: 0 6px; }
+    border-top: 8px solid color-mix(in srgb, $accent_color 14%, #ffffff); border-right: 8px solid transparent; }
+.wa-name { font-size: 13px; font-weight: 700; margin-bottom: 1px; }
+.wa-name .tg-badge { font-size: 9px; padding: 0 5px; }
 .wa-text { white-space: pre-wrap; word-wrap: break-word; overflow-wrap: anywhere; }
-.wa-time { float: right; font-size: 11px; color: #64748b; margin: 7px 0 -3px 12px; white-space: nowrap; }
-.wa-empty { align-self: center; margin: auto; background: #fff; color: #64748b; font-size: 12.5px;
-            padding: 8px 14px; border-radius: 8px; box-shadow: 0 1px .5px rgba(11,20,26,.13); }
-[data-testid="stChatInput"] { border-radius: 24px !important; }
-[data-testid="stChatInput"] textarea { border-radius: 24px !important; }
+.wa-time { float: right; font-size: 11px; color: #5b6472; margin: 7px 0 -3px 12px; white-space: nowrap; }
+.wa-empty { align-self: center; margin: auto; background: #fff; color: #5b6472; font-size: 13px;
+            padding: 8px 14px; border-radius: 4px; border: 1px solid #e3e7ee; }
+
+/* ---- Head picker grid ---- */
+.tg-head-img { text-align: center; }
+.tg-head-img img { width: 52px; height: 52px; image-rendering: pixelated; border-radius: 4px; }
 </style>
 """)
 
@@ -843,24 +801,21 @@ def set_avatar(user: str, key: str) -> None:
         update_profile(user, avatar=key)
 
 
-@st.dialog("Choose your head", width="large")
 def head_picker() -> None:
+    """Grid of heads to choose from, shown inside the Account tab."""
     user = current_user()
     if not user:
         return
     current = profile(user)["avatar"]
     own = profile(user)["mc_name"] or user
     st.caption("Pick the head shown next to your name in chat and around the website.")
-    per_row = 6
+    per_row = 8
     for start in range(0, len(HEAD_CHOICES), per_row):
         cols = st.columns(per_row)
         for col, (key, label) in zip(cols, HEAD_CHOICES[start:start + per_row]):
             with col:
-                st.markdown(
-                    f'<div style="text-align:center"><img src="{head_src(key or own, 64)}" width="56" '
-                    f'height="56" style="image-rendering:pixelated" alt=""></div>',
-                    unsafe_allow_html=True,
-                )
+                st.markdown(f'<div class="tg-head-img"><img src="{head_src(key or own, 64)}" alt=""></div>',
+                            unsafe_allow_html=True)
                 chosen = key == current
                 if st.button(label, key=f"head_{key or 'own'}", icon=":material/check:" if chosen else None,
                              use_container_width=True, type="primary" if chosen else "secondary"):
@@ -880,8 +835,8 @@ def header(s: dict) -> None:
         chips.append(f'<span class="tg-pill">IP&nbsp;<code>{esc(s["server_ip"])}</code></span>')
     subtitle = f'<p class="tg-subtitle">{esc(s["subtitle"])}</p>' if s["subtitle"].strip() else ""
     st.markdown(
-        '<div class="tg-header"><span class="blob b1"></span><span class="blob b2"></span>'
-        f'<div class="tg-logo"><img src="data:image/png;base64,{CREEPER_ICON_PNG}" alt=""></div>'
+        '<div class="tg-header">'
+        f'<img class="tg-logo" src="data:image/png;base64,{CREEPER_ICON_PNG}" alt="">'
         '<div class="tg-kicker">Official Eaglercraft Server</div>'
         f'<div class="tg-title">{esc(s["site_title"])}</div>{subtitle}'
         f'<div class="tg-chips">{"".join(chips)}</div></div>',
@@ -898,33 +853,11 @@ def footer(s: dict) -> None:
 # ---------------------------------------------------------------------------
 # Sidebar: account + staff panel
 # ---------------------------------------------------------------------------
-def sidebar_account() -> None:
-    st.subheader("Account", anchor=False)
-    user = current_user()
-    if user:
-        st.markdown(
-            f'<div class="tg-staff"><img src="{avatar_url(user)}">'
-            f'<span class="n"><b>{esc(user)}</b></span>{badge_html(user)}</div>',
-            unsafe_allow_html=True,
-        )
-        if is_admin():
-            st.caption("Admin — you can edit everything on the website.")
-        elif is_mod():
-            st.caption("Moderator — you can add and edit your own tabs.")
-        else:
-            st.caption("Member account — you can chat in Server Chat.")
-        c1, c2 = st.columns(2)
-        if c1.button("Head", icon=":material/face:", use_container_width=True, help="Change your head"):
-            head_picker()
-        if c2.button("Settings", icon=":material/settings:", use_container_width=True, help="Account settings"):
-            account_settings()
-        if st.button("Log out", icon=":material/logout:", use_container_width=True):
-            log_out()
-            st.rerun()
-        return
-
-    tab_login, tab_signup = st.tabs(["Log in", "Sign up"])
-    with tab_login:
+def login_forms() -> None:
+    """Log in / Sign up, side by side, for visitors who aren't logged in."""
+    c_login, c_signup = st.columns(2, gap="large")
+    with c_login:
+        st.markdown("#### Log in")
         with st.form("login_form"):
             u = st.text_input("Username")
             p = st.text_input("Password", type="password")
@@ -936,7 +869,8 @@ def sidebar_account() -> None:
                     st.rerun()
                 else:
                     st.error("Wrong username or password.")
-    with tab_signup:
+    with c_signup:
+        st.markdown("#### Create an account")
         with st.form("signup_form"):
             u = st.text_input("Choose a username")
             p = st.text_input("Choose a password", type="password")
@@ -957,21 +891,32 @@ def sidebar_account() -> None:
                         st.rerun()
 
 
-@st.dialog("Account settings", width="large")
-def account_settings() -> None:
+def account_tab() -> None:
+    """Everything that used to be in the sidebar and the settings pop-up."""
     user = current_user()
     if not user:
+        login_forms()
         return
+
     p = profile(user)
     joined = fmt_time(p["created_at"]).split(" · ")[0] if p["created_at"] else "—"
     role = "Admin" if is_admin() else (player_rank(user) or "Member")
-    st.markdown(
-        f'<div class="tg-staff" style="padding-bottom:10px"><img src="{avatar_url(user, 64)}" '
-        f'style="width:48px;height:48px;border-radius:12px"><div><div style="font-weight:700;font-size:17px">'
-        f'{esc(user)} {badge_html(user)}</div><div class="tg-meta">{esc(role)} · Joined {esc(joined)}</div></div></div>',
+    top, out = st.columns([5, 1])
+    top.markdown(
+        f'<div class="tg-staff"><img src="{avatar_url(user, 64)}" style="width:52px;height:52px">'
+        f'<div><div style="font-weight:700;font-size:19px">{esc(user)} {badge_html(user)}</div>'
+        f'<div class="tg-meta">{esc(role)} · Joined {esc(joined)}</div></div></div>',
         unsafe_allow_html=True,
     )
-    t_profile, t_security, t_danger = st.tabs(["Profile", "Password & devices", "Delete account"])
+    if out.button("Log out", icon=":material/logout:", use_container_width=True):
+        log_out()
+        st.rerun()
+
+    t_head, t_profile, t_security, t_danger = st.tabs(
+        ["Head", "Profile", "Password & devices", "Delete account"])
+
+    with t_head:
+        head_picker()
 
     with t_profile:
         with st.form("profile_form"):
@@ -1004,7 +949,6 @@ def account_settings() -> None:
                     else:
                         st.session_state["cookie_action"] = ("clear", None)
                         st.success("Password changed. Other devices have been logged out.")
-        st.divider()
         st.markdown("**Remembered devices**")
         st.caption("Log out on every phone and computer where you ticked 'Remember me', including this one.")
         if st.button("Log out of all devices", icon=":material/devices:"):
@@ -1021,8 +965,24 @@ def account_settings() -> None:
             st.rerun()
 
 
+def admin_tab(s: dict) -> None:
+    """Admin / moderator tools, laid out on the page instead of in a sidebar."""
+    if is_admin():
+        st.caption("You're an admin — you can edit everything on the website.")
+        left, right = st.columns(2, gap="large")
+        with left:
+            manage_tabs_panel()
+            admin_panels(s, part="text")
+        with right:
+            admin_panels(s, part="boxes")
+            admin_panels(s, part="design")
+    else:
+        st.caption("You're a moderator — you can add tabs and edit the tabs you add.")
+        manage_tabs_panel()
+
+
 def manage_tabs_panel() -> None:
-    with st.expander("Manage tabs", icon=":material/tab:", expanded=not is_admin()):
+    with st.expander("Manage tabs", icon=":material/tab:", expanded=True):
         with st.form("add_tab", clear_on_submit=True):
             name = st.text_input("New tab name", max_chars=30)
             if st.form_submit_button("Add tab", use_container_width=True, type="primary"):
@@ -1076,9 +1036,17 @@ def manage_tabs_panel() -> None:
                 st.rerun()
 
 
-def admin_panels(s: dict) -> None:
-    # --- Header & footer text ------------------------------------------------
-    with st.expander("Site text", icon=":material/text_fields:"):
+def admin_panels(s: dict, part: str = "all") -> None:
+    if part in ("all", "text"):
+        _site_text_panel(s)
+    if part in ("all", "boxes"):
+        _home_boxes_panel(s)
+    if part in ("all", "design"):
+        _design_panel(s)
+
+
+def _site_text_panel(s: dict) -> None:
+    with st.expander("Site text", icon=":material/text_fields:", expanded=True):
         with st.form("site_text"):
             st.markdown("**Header**")
             site_title = st.text_input("Site title", value=s["site_title"], max_chars=60)
@@ -1102,8 +1070,10 @@ def admin_panels(s: dict) -> None:
                 })
                 st.rerun()
 
-    # --- Home side boxes -----------------------------------------------------
-    with st.expander("Home boxes", icon=":material/dashboard:"):
+
+
+def _home_boxes_panel(s: dict) -> None:
+    with st.expander("Home boxes", icon=":material/dashboard:", expanded=True):
         with st.form("home_boxes"):
             st.markdown("**Server info box**")
             show_info = st.checkbox("Show server info box", value=s["show_info_box"] == "1")
@@ -1128,8 +1098,10 @@ def admin_panels(s: dict) -> None:
                 })
                 st.rerun()
 
-    # --- Design ----------------------------------------------------------------
-    with st.expander("Site design", icon=":material/palette:"):
+
+
+def _design_panel(s: dict) -> None:
+    with st.expander("Site design", icon=":material/palette:", expanded=True):
         with st.form("design"):
             title_size = st.slider("Title size (px)", 28, 120, int(s["title_size"]))
             text_size = st.slider("Text size (px)", 11, 24, int(s["text_size"]))
@@ -1190,13 +1162,11 @@ def page_content(tab: sqlite3.Row, s: dict) -> None:
 
 def tab_home(tab: sqlite3.Row, s: dict) -> None:
     show_info, show_staff = s["show_info_box"] == "1", s["show_staff_box"] == "1"
-    if not (show_info or show_staff):
-        page_content(tab, s)
-        return
-    main_col, side_col = st.columns([2, 1], gap="large")
+    main_col, side_col = st.columns([5, 2], gap="large")
     with main_col:
         page_content(tab, s)
     with side_col:
+        online_panel()   # also records that this visitor is on the site
         if show_info:
             discord = s["discord"]
             discord_val = (
@@ -1253,8 +1223,7 @@ def tab_updates(tab: sqlite3.Row, s: dict) -> None:
             )
             st.markdown(post["body"])
             if is_admin():
-                c1, c2, _ = st.columns([1, 1, 4])
-                with c1.popover("Edit", use_container_width=True):
+                with st.expander("Edit this update", icon=":material/edit:"):
                     with st.form(f"edit_update_{post['id']}"):
                         t = st.text_input("Title", value=post["title"])
                         a = st.text_input("Posted by", value=post["author"])
@@ -1266,7 +1235,7 @@ def tab_updates(tab: sqlite3.Row, s: dict) -> None:
                                     (t.strip(), a.strip(), b.strip(), post["id"]),
                                 )
                             st.rerun()
-                if c2.button("Delete", key=f"del_update_{post['id']}", use_container_width=True):
+                if st.button("Delete update", key=f"del_update_{post['id']}", icon=":material/delete:"):
                     with db() as conn:
                         conn.execute("DELETE FROM updates WHERE id = ?", (post["id"],))
                     st.rerun()
@@ -1437,7 +1406,7 @@ def poll_card(poll: sqlite3.Row) -> None:
 
         # Staff controls
         if is_mod():
-            c1, c2, c3 = st.columns([1, 1, 2])
+            c1, c2, _ = st.columns([1, 1, 3])
             if c1.button("Reopen" if closed else "Close vote", key=f"close_{poll['id']}",
                          use_container_width=True):
                 with db() as conn:
@@ -1448,7 +1417,7 @@ def poll_card(poll: sqlite3.Row) -> None:
                     conn.execute("DELETE FROM votes WHERE poll_id = ?", (poll["id"],))
                     conn.execute("DELETE FROM polls WHERE id = ?", (poll["id"],))
                 st.rerun()
-            with c3.popover("Who voted", use_container_width=True):
+            with st.expander("Who voted", icon=":material/group:"):
                 if not votes:
                     st.caption("No votes yet.")
                 for v in votes:
@@ -1521,9 +1490,8 @@ def _you_label(name: str) -> str:
     return " (you, hidden)" if profile(name)["offline"] else " (you)"
 
 
-@st.fragment(run_every=PRESENCE_REFRESH_SECONDS)
-def online_panel() -> None:
-    """Record that this browser tab is open, then list everyone currently online."""
+def record_presence() -> None:
+    """Note that this browser tab is open right now."""
     sid = st.session_state.setdefault("presence_id", secrets.token_hex(12))
     now = datetime.now(timezone.utc)
     with db() as conn:
@@ -1535,12 +1503,17 @@ def online_panel() -> None:
         # Forget tabs that closed more than a day ago.
         conn.execute("DELETE FROM presence WHERE last_seen < ?",
                      (datetime.fromtimestamp(now.timestamp() - 86400, timezone.utc).isoformat(timespec="seconds"),))
+
+
+@st.fragment(run_every=PRESENCE_REFRESH_SECONDS)
+def online_panel() -> None:
+    """Keep this tab marked as online, then list everyone currently online."""
+    record_presence()
     names, guests = online_people()
     me = current_user()
     if me and profile(me)["offline"] and me not in names:
         names = sorted(names + [me], key=str.lower)   # you still see yourself
 
-    st.subheader(f"Online now · {len(names) + guests}", anchor=False)
     people = "".join(
         f'<div class="tg-staff"><span class="tg-dot"></span><img src="{avatar_url(n)}" alt="">'
         f'<span class="n">{esc(n)}{_you_label(n)}</span>{badge_html(n)}</div>'
@@ -1549,7 +1522,8 @@ def online_panel() -> None:
     if guests:
         people += (f'<div class="tg-meta" style="padding:6px 0">+ {guests} visitor'
                    f'{"s" if guests != 1 else ""} not logged in</div>')
-    st.markdown(people or '<div class="tg-meta">Nobody else is here right now.</div>',
+    people = people or '<div class="tg-meta">Nobody else is here right now.</div>'
+    st.markdown(f'<div class="tg-card"><h4>Online now · {len(names) + guests}</h4>{people}</div>',
                 unsafe_allow_html=True)
 
 
@@ -1702,20 +1676,24 @@ def chat_room(channel: str) -> None:
                 st.toast(f"All messages in {chat_name} were deleted.", icon=":material/delete_sweep:")
                 rerun_chat()
 
-    # Admins: see and lift temporary spam bans.
+    # Admins: see temporary spam bans. Only BAN_LIFTERS can lift them.
     if is_admin() and channel == "server":
+        can_lift = user in BAN_LIFTERS
         with db() as conn:
             bans = conn.execute("SELECT username, until FROM chat_bans WHERE until > ? ORDER BY until",
                                 (now_iso(),)).fetchall()
         if bans:
             with st.expander(f"Chat bans ({len(bans)})", icon=":material/timer:"):
+                if not can_lift:
+                    st.caption("Only Shriram22 can lift chat bans.")
                 for b in bans:
                     c1, c2 = st.columns([4, 1])
                     c1.markdown(f"**{esc(b['username'])}** · muted until "
                                 f"{fmt_time(b['until']).split(' · ')[1]}")
-                    if c2.button("Lift", key=f"lift_{b['username']}", use_container_width=True):
-                        with db() as conn:
-                            conn.execute("DELETE FROM chat_bans WHERE username = ?", (b["username"],))
+                    if can_lift and c2.button("Lift", key=f"lift_{b['username']}", use_container_width=True):
+                        if current_user() in BAN_LIFTERS:     # double-check on click
+                            with db() as conn:
+                                conn.execute("DELETE FROM chat_bans WHERE username = ?", (b["username"],))
                         rerun_chat()
 
     if not user:
@@ -1767,7 +1745,8 @@ def render_tab(tab: sqlite3.Row, s: dict) -> None:
 def main() -> None:
     init_db()
     s = get_settings()
-    st.set_page_config(page_title=s["site_title"], page_icon=base64.b64decode(CREEPER_ICON_PNG), layout="centered")
+    st.set_page_config(page_title=s["site_title"], page_icon=base64.b64decode(CREEPER_ICON_PNG),
+                       layout="wide", initial_sidebar_state="collapsed")
     st.markdown(CSS.substitute(s), unsafe_allow_html=True)
 
     # "Remember me": log back in from the browser cookie on a fresh visit.
@@ -1776,22 +1755,32 @@ def main() -> None:
         if remembered:
             st.session_state["user"] = remembered
 
-    with st.sidebar:
-        sidebar_account()
-        st.divider()
-        online_panel()
-        if is_mod():
-            st.divider()
-            st.subheader("Admin Panel" if is_admin() else "Moderator Panel", anchor=False)
-            manage_tabs_panel()
-            if is_admin():
-                admin_panels(s)
-
+    record_presence()          # count this visit before the header shows "N online now"
     header(s)
+
+    # Site tabs, then Account, then (for staff) the admin/moderator tools. No sidebar.
     tabs = get_tabs()
-    for tab, container in zip(tabs, st.tabs([t["name"] for t in tabs])):
+    user = current_user()
+    labels = [t["name"] for t in tabs]
+    labels.append(f":material/account_circle: {user}" if user else ":material/login: Log in / Sign up")
+    panel_name = "Admin Panel" if is_admin() else "Moderator Panel"
+    if is_mod():
+        labels.append(f":material/admin_panel_settings: {panel_name}")
+    containers = st.tabs(labels)
+
+    for tab, container in zip(tabs, containers):
         with container:
             render_tab(tab, s)
+    with containers[len(tabs)]:
+        if s["show_section_titles"] == "1":
+            st.markdown(f'<div class="tg-section-title">{"Your account" if user else "Log in or sign up"}</div>',
+                        unsafe_allow_html=True)
+        account_tab()
+    if is_mod():
+        with containers[len(tabs) + 1]:
+            if s["show_section_titles"] == "1":
+                st.markdown(f'<div class="tg-section-title">{panel_name}</div>', unsafe_allow_html=True)
+            admin_tab(s)
     footer(s)
 
     # Save or remove the remember-me cookie after logging in or out.
@@ -1801,5 +1790,3 @@ def main() -> None:
 
 
 main()
-
-
