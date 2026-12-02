@@ -126,7 +126,7 @@ DEFAULT_SETTINGS = {
     "show_staff_box": "1",
     # Misc text
     "empty_text": "Nothing here yet.",
-    "chat_login_text": "Log in or create an account in the Log in / Sign up tab to join the chat.",
+    "chat_login_text": "Log in or create an account in the sidebar to join the chat.",
     "footer_text": "© 2026 TG Server · Eaglercraft 1.8 – 1.21",
     "disclaimer": "Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.",
     "show_section_titles": "1",
@@ -247,6 +247,13 @@ def init_db() -> None:
                 until      TEXT NOT NULL,          -- UTC time the chat ban ends
                 reason     TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS login_fingerprints (
+                username   TEXT NOT NULL COLLATE NOCASE,
+                fp         TEXT NOT NULL,          -- scrambled IP (HMAC), never the real address
+                first_seen TEXT NOT NULL,
+                last_seen  TEXT NOT NULL,
+                PRIMARY KEY (username, fp)
+            );
             CREATE TABLE IF NOT EXISTS presence (
                 session_id TEXT PRIMARY KEY,       -- one row per open browser tab
                 username   TEXT,                   -- NULL for visitors who aren't logged in
@@ -292,10 +299,10 @@ def init_db() -> None:
                              (DEFAULT_SETTINGS[key], key, old))
             conn.execute("INSERT INTO meta(key, value) VALUES ('design_v2', ?)", (now_iso(),))
         conn.execute("DELETE FROM remember_tokens WHERE expires_at < ?", (now_iso(),))
-        # The sidebar is gone: update the old default sign-in message that mentioned it.
+        # The sidebar is back: restore the default sign-in message if it still has the no-sidebar wording.
         conn.execute("UPDATE settings SET value = ? WHERE key = 'chat_login_text' AND value = ?",
                      (DEFAULT_SETTINGS["chat_login_text"],
-                      "Log in or create an account in the sidebar to join the chat."))
+                      "Log in or create an account in the Log in / Sign up tab to join the chat."))
 
         # One-time clean-up of the starter text from an older version.
         if not conn.execute("SELECT 1 FROM meta WHERE key = 'v3_cleanup'").fetchone():
@@ -551,17 +558,21 @@ def can_edit_tab(tab: sqlite3.Row) -> bool:
 # ---------------------------------------------------------------------------
 CSS = Template("""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Merriweather:wght@400;700;900&family=Source+Sans+3:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 
-html, body, .stApp, .stMarkdown, p, li, td, th, label, input, textarea, button {
-    font-family: 'Source Sans 3', 'Segoe UI', Roboto, Arial, sans-serif !important;
+html, body, .stApp, .stMarkdown, p, li, td, th, label, input, textarea, button, h1, h2, h3, h4 {
+    font-family: 'Inter', 'Segoe UI', Roboto, Arial, sans-serif !important;
 }
 .stApp { background: $background_color; }
 
-/* Full-width page: no sidebar, no Streamlit toolbar */
-section[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"],
-[data-testid="stSidebarCollapseButton"], [data-testid="stHeader"], [data-testid="stToolbar"],
-#MainMenu, footer, [data-testid="stDecoration"] { display: none !important; }
+/* Full-width page with a flat sidebar; hide Streamlit's menu/toolbar but keep the sidebar toggle */
+[data-testid="stHeader"] { background: transparent !important; }
+[data-testid="stToolbar"], #MainMenu, footer, [data-testid="stDecoration"] { display: none !important; }
+section[data-testid="stSidebar"] { background: $page_color; border-right: 1px solid #dfe3ea; box-shadow: none !important; }
+section[data-testid="stSidebar"] .tg-side-title {
+    font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: #5b6472;
+    margin: 4px 0 8px;
+}
 .block-container { max-width: none !important; padding: 0 56px 48px !important; }
 @media (max-width: 760px) { .block-container { padding: 0 16px 32px !important; } }
 
@@ -581,9 +592,9 @@ section[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"],
 .tg-kicker { color: $title_color; opacity: .75; font-size: 12.5px; font-weight: 600; letter-spacing: .3em;
              text-transform: uppercase; margin-bottom: 12px; }
 .tg-title {
-    font-family: 'Merriweather', Georgia, 'Times New Roman', serif !important;
-    font-size: ${title_size}px; font-weight: 900; color: $title_color; line-height: 1.05;
-    letter-spacing: -0.01em; margin: 0;
+    font-family: 'Inter', sans-serif !important;
+    font-size: ${title_size}px; font-weight: 800; color: $title_color; line-height: 1.05;
+    letter-spacing: -0.025em; margin: 0;
 }
 .tg-header p.tg-subtitle { color: $title_color !important; opacity: .85; font-size: 18px !important;
                            margin: 14px auto 0; max-width: 680px; line-height: 1.55; }
@@ -603,10 +614,10 @@ section[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"],
 /* ---- Text ---- */
 .stMarkdown p, .stMarkdown li { font-size: ${text_size}px; line-height: 1.7; color: $text_color; }
 .stMarkdown h1, .stMarkdown h2, .stMarkdown h3, .stMarkdown h4, h1, h2, h3 {
-    font-family: 'Merriweather', Georgia, serif !important; color: $heading_color !important;
+    font-family: 'Inter', sans-serif !important; color: $heading_color !important;
 }
 .tg-section-title {
-    font-family: 'Merriweather', Georgia, serif; font-size: 26px; font-weight: 700; color: $heading_color;
+    font-family: 'Inter', sans-serif; font-size: 26px; font-weight: 700; color: $heading_color;
     margin: 8px 0 18px; padding-bottom: 10px; border-bottom: 1px solid #dfe3ea;
 }
 
@@ -635,7 +646,7 @@ section[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"],
 }
 .tg-card h4 {
     margin: 0 0 8px !important; padding: 0 !important; line-height: 1.4 !important;
-    font-family: 'Source Sans 3', sans-serif !important; font-size: 12px !important; font-weight: 700;
+    font-family: 'Inter', sans-serif !important; font-size: 12px !important; font-weight: 700;
     color: #5b6472 !important; letter-spacing: .12em; text-transform: uppercase;
 }
 [data-testid="stVerticalBlockBorderWrapper"] { border-radius: 6px !important; border-color: #dfe3ea !important; background: $page_color; }
@@ -701,7 +712,7 @@ section[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"],
 .wa-head { background: $header_color; color: $title_color; padding: 12px 16px; display: flex; align-items: center; gap: 12px; }
 .wa-head .ic { width: 38px; height: 38px; border-radius: 50%; background: rgba(255,255,255,.16);
                display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 16px;
-               font-family: 'Merriweather', Georgia, serif; }
+               font-family: 'Inter', sans-serif; }
 .wa-head .t { font-weight: 700; font-size: 16px; line-height: 1.2; }
 .wa-head .s { font-size: 13px; opacity: .85; }
 .wa-body {
@@ -853,11 +864,41 @@ def footer(s: dict) -> None:
 # ---------------------------------------------------------------------------
 # Sidebar: account + staff panel
 # ---------------------------------------------------------------------------
+def sidebar_panel(s: dict) -> None:
+    """The sidebar: account, who's online, and staff tools. Flat, no pop-ups."""
+    user = current_user()
+    st.markdown('<div class="tg-side-title">Account</div>', unsafe_allow_html=True)
+    if user:
+        st.markdown(
+            f'<div class="tg-staff"><img src="{avatar_url(user)}">'
+            f'<span class="n"><b>{esc(user)}</b></span>{badge_html(user)}</div>',
+            unsafe_allow_html=True,
+        )
+        st.caption("Change your head, profile and password in the "
+                   f"**{user}** tab on the page.")
+        if st.button("Log out", icon=":material/logout:", use_container_width=True, key="side_logout"):
+            log_out()
+            st.rerun()
+    else:
+        login_forms()
+
+    st.divider()
+    online_panel()
+
+    if is_mod():
+        st.divider()
+        st.markdown(f'<div class="tg-side-title">{"Admin Panel" if is_admin() else "Moderator Panel"}</div>',
+                    unsafe_allow_html=True)
+        manage_tabs_panel()
+        if is_admin():
+            admin_panels(s)
+            alt_check_panel()
+
+
 def login_forms() -> None:
-    """Log in / Sign up, side by side, for visitors who aren't logged in."""
-    c_login, c_signup = st.columns(2, gap="large")
+    """Log in / Sign up for visitors who aren't logged in (shown in the sidebar)."""
+    c_login, c_signup = st.tabs(["Log in", "Sign up"])
     with c_login:
-        st.markdown("#### Log in")
         with st.form("login_form"):
             u = st.text_input("Username")
             p = st.text_input("Password", type="password")
@@ -870,7 +911,6 @@ def login_forms() -> None:
                 else:
                     st.error("Wrong username or password.")
     with c_signup:
-        st.markdown("#### Create an account")
         with st.form("signup_form"):
             u = st.text_input("Choose a username")
             p = st.text_input("Choose a password", type="password")
@@ -965,24 +1005,8 @@ def account_tab() -> None:
             st.rerun()
 
 
-def admin_tab(s: dict) -> None:
-    """Admin / moderator tools, laid out on the page instead of in a sidebar."""
-    if is_admin():
-        st.caption("You're an admin — you can edit everything on the website.")
-        left, right = st.columns(2, gap="large")
-        with left:
-            manage_tabs_panel()
-            admin_panels(s, part="text")
-        with right:
-            admin_panels(s, part="boxes")
-            admin_panels(s, part="design")
-    else:
-        st.caption("You're a moderator — you can add tabs and edit the tabs you add.")
-        manage_tabs_panel()
-
-
 def manage_tabs_panel() -> None:
-    with st.expander("Manage tabs", icon=":material/tab:", expanded=True):
+    with st.expander("Manage tabs", icon=":material/tab:", expanded=not is_admin()):
         with st.form("add_tab", clear_on_submit=True):
             name = st.text_input("New tab name", max_chars=30)
             if st.form_submit_button("Add tab", use_container_width=True, type="primary"):
@@ -1046,7 +1070,7 @@ def admin_panels(s: dict, part: str = "all") -> None:
 
 
 def _site_text_panel(s: dict) -> None:
-    with st.expander("Site text", icon=":material/text_fields:", expanded=True):
+    with st.expander("Site text", icon=":material/text_fields:"):
         with st.form("site_text"):
             st.markdown("**Header**")
             site_title = st.text_input("Site title", value=s["site_title"], max_chars=60)
@@ -1073,7 +1097,7 @@ def _site_text_panel(s: dict) -> None:
 
 
 def _home_boxes_panel(s: dict) -> None:
-    with st.expander("Home boxes", icon=":material/dashboard:", expanded=True):
+    with st.expander("Home boxes", icon=":material/dashboard:"):
         with st.form("home_boxes"):
             st.markdown("**Server info box**")
             show_info = st.checkbox("Show server info box", value=s["show_info_box"] == "1")
@@ -1101,7 +1125,7 @@ def _home_boxes_panel(s: dict) -> None:
 
 
 def _design_panel(s: dict) -> None:
-    with st.expander("Site design", icon=":material/palette:", expanded=True):
+    with st.expander("Site design", icon=":material/palette:"):
         with st.form("design"):
             title_size = st.slider("Title size (px)", 28, 120, int(s["title_size"]))
             text_size = st.slider("Text size (px)", 11, 24, int(s["text_size"]))
@@ -1166,7 +1190,6 @@ def tab_home(tab: sqlite3.Row, s: dict) -> None:
     with main_col:
         page_content(tab, s)
     with side_col:
-        online_panel()   # also records that this visitor is on the site
         if show_info:
             discord = s["discord"]
             discord_val = (
@@ -1528,6 +1551,105 @@ def online_panel() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Alt-account check (scrambled IP fingerprints)
+# ---------------------------------------------------------------------------
+def visitor_ip() -> str | None:
+    """The visitor's IP: the address forwarded by a host's proxy (Streamlit Cloud),
+    else the direct connection. None on localhost or if unknown."""
+    try:
+        fwd = st.context.headers.get("X-Forwarded-For")
+    except Exception:
+        fwd = None
+    if isinstance(fwd, str) and fwd.strip():
+        return fwd.split(",")[0].strip()
+    try:
+        ip = st.context.ip_address
+    except Exception:
+        ip = None
+    return ip if isinstance(ip, str) and ip else None
+
+
+def _fp_salt() -> bytes:
+    """Secret random key used to scramble IPs, created once per database."""
+    with db() as conn:
+        row = conn.execute("SELECT value FROM meta WHERE key = 'fp_salt'").fetchone()
+        if row:
+            return row["value"].encode()
+        salt = secrets.token_hex(32)
+        conn.execute("INSERT INTO meta(key, value) VALUES ('fp_salt', ?)", (salt,))
+        return salt.encode()
+
+
+def ip_fingerprint(ip: str) -> str:
+    """One-way scramble: the same IP always gives the same code, but the code can't be turned back into the IP."""
+    return hmac.new(_fp_salt(), ip.encode(), hashlib.sha256).hexdigest()[:16]
+
+
+def record_login_fingerprint(user: str) -> None:
+    """Once per visit, remember which (scrambled) network a logged-in account used."""
+    if st.session_state.get("fp_recorded_for") == user:
+        return
+    st.session_state["fp_recorded_for"] = user
+    ip = visitor_ip()
+    if not ip:
+        return
+    now = now_iso()
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO login_fingerprints(username, fp, first_seen, last_seen) VALUES (?,?,?,?) "
+            "ON CONFLICT(username, fp) DO UPDATE SET last_seen = excluded.last_seen",
+            (user, ip_fingerprint(ip), now, now),
+        )
+
+
+def alt_check_panel() -> None:
+    """Read-only view for admins: accounts that have logged in from the same network."""
+    with st.expander("Alt account check", icon=":material/policy:"):
+        st.caption("Accounts that logged in from the same network (scrambled IP). Read-only. "
+                   "A match is a hint, not proof: family Wi-Fi, schools and phone networks can share an IP.")
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT fp, username, last_seen FROM login_fingerprints WHERE fp IN ("
+                "  SELECT fp FROM login_fingerprints GROUP BY fp HAVING COUNT(DISTINCT username) > 1"
+                ") ORDER BY fp, last_seen DESC"
+            ).fetchall()
+            accounts = [r["username"] for r in conn.execute(
+                "SELECT DISTINCT username FROM login_fingerprints ORDER BY username COLLATE NOCASE")]
+
+        # Look up one account
+        if accounts:
+            who = st.selectbox("Check an account", accounts, key="alt_lookup")
+            with db() as conn:
+                linked = conn.execute(
+                    "SELECT DISTINCT b.username FROM login_fingerprints a JOIN login_fingerprints b "
+                    "ON a.fp = b.fp AND b.username != a.username WHERE a.username = ? "
+                    "ORDER BY b.username COLLATE NOCASE", (who,)).fetchall()
+            if linked:
+                names = ", ".join(f"**{esc(r['username'])}**" for r in linked)
+                st.markdown(f"Shares a network with: {names}")
+            else:
+                st.markdown("No other accounts share a network with this one.")
+        else:
+            st.markdown('<div class="tg-meta">No logins recorded yet.</div>', unsafe_allow_html=True)
+
+        # All groups
+        if rows:
+            st.markdown("**All shared networks**")
+            groups: dict[str, list] = {}
+            for r in rows:
+                groups.setdefault(r["fp"], []).append(r)
+            for i, members in enumerate(groups.values(), 1):
+                people = "".join(
+                    f'<div class="tg-staff"><img src="{avatar_url(m["username"])}" alt="">'
+                    f'<span class="n">{esc(m["username"])}</span>'
+                    f'<span class="tg-meta">&nbsp;· last {fmt_time(m["last_seen"]).split(" · ")[0]}</span></div>'
+                    for m in members
+                )
+                st.markdown(f'<div class="tg-card"><h4>Network {i} · {len(members)} accounts</h4>{people}</div>',
+                            unsafe_allow_html=True)
+
+
+# ---------------------------------------------------------------------------
 # Chat spam limit
 # ---------------------------------------------------------------------------
 def chat_ban_until(user: str) -> datetime | None:
@@ -1746,7 +1868,7 @@ def main() -> None:
     init_db()
     s = get_settings()
     st.set_page_config(page_title=s["site_title"], page_icon=base64.b64decode(CREEPER_ICON_PNG),
-                       layout="wide", initial_sidebar_state="collapsed")
+                       layout="wide", initial_sidebar_state="expanded")
     st.markdown(CSS.substitute(s), unsafe_allow_html=True)
 
     # "Remember me": log back in from the browser cookie on a fresh visit.
@@ -1755,32 +1877,31 @@ def main() -> None:
         if remembered:
             st.session_state["user"] = remembered
 
+    if current_user():
+        record_login_fingerprint(current_user())   # for the admins' alt account check
     record_presence()          # count this visit before the header shows "N online now"
+
+    with st.sidebar:
+        sidebar_panel(s)
+
     header(s)
 
-    # Site tabs, then Account, then (for staff) the admin/moderator tools. No sidebar.
+    # Site tabs, plus an Account tab (head, profile, password) for logged-in users.
     tabs = get_tabs()
     user = current_user()
     labels = [t["name"] for t in tabs]
-    labels.append(f":material/account_circle: {user}" if user else ":material/login: Log in / Sign up")
-    panel_name = "Admin Panel" if is_admin() else "Moderator Panel"
-    if is_mod():
-        labels.append(f":material/admin_panel_settings: {panel_name}")
+    if user:
+        labels.append(f":material/account_circle: {user}")
     containers = st.tabs(labels)
 
     for tab, container in zip(tabs, containers):
         with container:
             render_tab(tab, s)
-    with containers[len(tabs)]:
-        if s["show_section_titles"] == "1":
-            st.markdown(f'<div class="tg-section-title">{"Your account" if user else "Log in or sign up"}</div>',
-                        unsafe_allow_html=True)
-        account_tab()
-    if is_mod():
-        with containers[len(tabs) + 1]:
+    if user:
+        with containers[len(tabs)]:
             if s["show_section_titles"] == "1":
-                st.markdown(f'<div class="tg-section-title">{panel_name}</div>', unsafe_allow_html=True)
-            admin_tab(s)
+                st.markdown('<div class="tg-section-title">Your account</div>', unsafe_allow_html=True)
+            account_tab()
     footer(s)
 
     # Save or remove the remember-me cookie after logging in or out.
