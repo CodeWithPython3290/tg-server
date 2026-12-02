@@ -101,8 +101,8 @@ PRESENCE_REFRESH_SECONDS = 10   # how often each open tab checks in
 ONLINE_WINDOW_SECONDS = 30      # counted as online if seen within this time
 MAX_MESSAGE_LEN = 500
 # Spam limit for Server Chat: more than this many messages in the window = temporary chat ban.
-SPAM_MAX_MESSAGES = 50
-SPAM_WINDOW_SECONDS = 60
+SPAM_MAX_MESSAGES = 20
+SPAM_WINDOW_SECONDS = 30
 SPAM_BAN_MINUTES = 15
 
 # Every piece of site text and design. Admins can change all of it.
@@ -1568,9 +1568,7 @@ def chat_ban_until(user: str) -> datetime | None:
 
 def is_spamming(user: str) -> bool:
     """True if sending one more message would go over the limit.
-    If so, the user gets a temporary chat ban. Admins are never limited."""
-    if is_admin(user):
-        return False
+    If so, the user gets a temporary chat ban. This applies to everyone, admins included."""
     now = datetime.now(timezone.utc)
     since = (now - timedelta(seconds=SPAM_WINDOW_SECONDS)).isoformat(timespec="seconds")
     with db() as conn:
@@ -1727,7 +1725,7 @@ def chat_room(channel: str) -> None:
     elif channel == "server" and (ban_end := chat_ban_until(user)):
         st.error(
             f"You're muted from Server Chat until {fmt_time(ban_end.isoformat()).split(' · ')[1]} "
-            f"for sending more than {SPAM_MAX_MESSAGES} messages in a minute.",
+            f"for sending more than {SPAM_MAX_MESSAGES} messages in {SPAM_WINDOW_SECONDS} seconds.",
             icon=":material/timer:",
         )
     else:
@@ -1803,4 +1801,5 @@ def main() -> None:
 
 
 main()
+
 
