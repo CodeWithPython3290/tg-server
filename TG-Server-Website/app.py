@@ -88,34 +88,71 @@ DB_PATH = Path(__file__).with_name("tg_server.db")
 
 # Site logo and browser-tab icon: a 3D computer monitor, drawn as an SVG so it stays sharp
 # at any size and never depends on another website loading.
-LOGO_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+LOGO_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 140">
 <defs>
-  <linearGradient id="bezel" x1="0" y1="0" x2="0" y2="1">
-    <stop offset="0" stop-color="#3a4558"/><stop offset="1" stop-color="#151b26"/></linearGradient>
-  <linearGradient id="side" x1="0" y1="0" x2="1" y2="0">
-    <stop offset="0" stop-color="#0d121b"/><stop offset="1" stop-color="#262f3e"/></linearGradient>
-  <linearGradient id="top" x1="0" y1="0" x2="0" y2="1">
-    <stop offset="0" stop-color="#5b6b84"/><stop offset="1" stop-color="#3a4558"/></linearGradient>
-  <linearGradient id="screen" x1="0" y1="0" x2="1" y2="1">
-    <stop offset="0" stop-color="#60a5fa"/><stop offset=".55" stop-color="#2563eb"/><stop offset="1" stop-color="#1e1b4b"/></linearGradient>
-  <linearGradient id="metal" x1="0" y1="0" x2="1" y2="0">
-    <stop offset="0" stop-color="#8b97aa"/><stop offset=".5" stop-color="#cbd5e1"/><stop offset="1" stop-color="#64748b"/></linearGradient>
-  <radialGradient id="base" cx=".45" cy=".35" r=".7">
-    <stop offset="0" stop-color="#cbd5e1"/><stop offset="1" stop-color="#64748b"/></radialGradient>
+  <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#0b1b4d"/><stop offset=".6" stop-color="#1d4ed8"/><stop offset="1" stop-color="#60a5fa"/></linearGradient>
+  <linearGradient id="bezel" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#2b3140"/><stop offset="1" stop-color="#0b0e14"/></linearGradient>
+  <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#4a5263"/><stop offset="1" stop-color="#1a1f29"/></linearGradient>
+  <linearGradient id="neck" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#9aa3b2"/><stop offset=".45" stop-color="#eef1f5"/><stop offset="1" stop-color="#7b8494"/></linearGradient>
+  <linearGradient id="base" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#f1f4f8"/><stop offset="1" stop-color="#a7afbc"/></linearGradient>
+  <linearGradient id="glare" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#fff" stop-opacity=".28"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/></linearGradient>
+  <filter id="soft" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="3.5"/></filter>
+  <filter id="txt"><feDropShadow dx="0" dy="1.5" stdDeviation="1.2" flood-color="#000" flood-opacity=".45"/></filter>
+  <clipPath id="scr"><rect x="17" y="25" width="122" height="68" rx="2"/></clipPath>
 </defs>
-<ellipse cx="62" cy="114" rx="44" ry="6" fill="#000" opacity=".22"/>
-<path d="M52 82h20l4 20H48z" fill="url(#metal)"/>
-<ellipse cx="62" cy="106" rx="32" ry="7.5" fill="#475569"/>
-<ellipse cx="62" cy="104" rx="32" ry="7.5" fill="url(#base)"/>
-<path d="M104 20 L118 12 L118 72 L104 84 Z" fill="url(#side)"/>
-<path d="M18 20 L30 12 L118 12 L104 20 Z" fill="url(#top)"/>
-<rect x="8" y="20" width="96" height="64" rx="7" fill="url(#bezel)"/>
-<rect x="8.5" y="20.5" width="95" height="63" rx="6.5" fill="none" stroke="#ffffff" stroke-opacity=".12"/>
-<rect x="14" y="26" width="84" height="48" rx="3" fill="url(#screen)"/>
-<path d="M14 26 H62 L38 74 H14 Z" fill="#fff" opacity=".13"/>
-<text x="56" y="58" text-anchor="middle" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="22"
-      font-weight="800" fill="#fff" letter-spacing="1">TG</text>
-<circle cx="56" cy="79.5" r="1.6" fill="#22c55e"/>
+
+<!-- ground shadow -->
+<ellipse cx="82" cy="128" rx="46" ry="6" fill="#000" opacity=".35" filter="url(#soft)"/>
+
+<!-- stand -->
+<path d="M74 96 C76 108 75 116 72 122 L90 122 C87 116 86 108 88 96 Z" fill="url(#neck)"/>
+<ellipse cx="81" cy="124" rx="30" ry="6.5" fill="#8a93a3"/>
+<ellipse cx="81" cy="122.5" rx="30" ry="6.5" fill="url(#base)"/>
+<ellipse cx="76" cy="121" rx="14" ry="2" fill="#fff" opacity=".55"/>
+
+<!-- monitor, turned slightly for a 3D angle -->
+<g transform="translate(0 12) skewY(-6)">
+  <!-- slim side edge -->
+  <path d="M137 22.6 L140.5 21 C143.5 21 145 22.5 145 25 L145 97.5 C145 99.5 143.8 100.6 141.5 101 L137 101 Z" fill="url(#edge)"/>
+  <!-- frame -->
+  <rect x="14" y="22" width="128" height="79" rx="5" fill="url(#bezel)"/>
+  <rect x="14.5" y="22.5" width="127" height="78" rx="4.5" fill="none" stroke="#fff" stroke-opacity=".14"/>
+  <!-- screen -->
+  <g clip-path="url(#scr)">
+    <rect x="17" y="25" width="122" height="68" fill="url(#sky)"/>
+    <!-- pixel sun -->
+    <rect x="114" y="32" width="10" height="10" fill="#fde68a"/>
+    <rect x="116" y="34" width="6" height="6" fill="#fef3c7"/>
+    <!-- pixel hills: grass on top, dirt below -->
+    <g fill="#5b3a1e">
+      <rect x="17" y="80" width="122" height="13"/>
+      <rect x="17" y="74" width="24" height="6"/><rect x="41" y="77" width="18" height="3"/>
+      <rect x="89" y="71" width="30" height="9"/><rect x="119" y="75" width="20" height="5"/>
+    </g>
+    <g fill="#22c55e">
+      <rect x="17" y="71" width="24" height="4"/><rect x="41" y="74" width="18" height="4"/>
+      <rect x="59" y="77" width="30" height="4"/><rect x="89" y="68" width="30" height="4"/>
+      <rect x="119" y="72" width="20" height="4"/>
+    </g>
+    <g fill="#4ade80">
+      <rect x="17" y="71" width="24" height="1.5"/><rect x="41" y="74" width="18" height="1.5"/>
+      <rect x="59" y="77" width="30" height="1.5"/><rect x="89" y="68" width="30" height="1.5"/>
+      <rect x="119" y="72" width="20" height="1.5"/>
+    </g>
+    <text x="78" y="58" text-anchor="middle" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="27"
+          font-weight="800" fill="#fff" letter-spacing="1.5" filter="url(#txt)">TG</text>
+    <!-- glass reflection -->
+    <path d="M17 25 H92 L52 93 H17 Z" fill="url(#glare)"/>
+  </g>
+  <!-- power light -->
+  <circle cx="78" cy="97.2" r="1.1" fill="#4ade80"/>
+</g>
 </svg>"""
 LOGO_DATA_URI = "data:image/svg+xml;base64," + base64.b64encode(LOGO_SVG.encode()).decode()
 CHAT_LIMIT = 200
@@ -660,8 +697,8 @@ section[data-testid="stSidebar"] .tg-side-title {
     background-size: 32px 32px;
 }
 .tg-header > * { position: relative; z-index: 1; }
-.tg-logo { width: 84px; height: 84px; margin: 0 auto 10px; display: block;
-            filter: drop-shadow(0 10px 18px rgba(0,0,0,.35)); }
+.tg-logo { width: 112px; height: 98px; margin: 0 auto 8px; display: block;
+            filter: drop-shadow(0 12px 20px rgba(0,0,0,.35)); }
 .tg-kicker { color: $title_color; opacity: .75; font-size: 12.5px; font-weight: 600; letter-spacing: .3em;
              text-transform: uppercase; margin-bottom: 12px; }
 .tg-title {
