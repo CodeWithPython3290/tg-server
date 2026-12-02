@@ -12,11 +12,22 @@ import os
 import re
 import secrets
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from string import Template
 
 import streamlit as st
+import streamlit.components.v1 as components
+
+try:
+    from zoneinfo import ZoneInfo
+    EASTERN = ZoneInfo("America/New_York")      # EST in winter, EDT in summer
+except Exception:                               # no time-zone data installed
+    EASTERN = timezone(timedelta(hours=-5), "EST")
+
+# "Remember me": a random token kept in a browser cookie for this many days.
+REMEMBER_COOKIE = "tg_remember"
+REMEMBER_DAYS = 30
 
 # ---------------------------------------------------------------------------
 # Config
@@ -116,13 +127,18 @@ DEFAULT_SETTINGS = {
     # Design
     "title_size": "64",
     "title_color": "#ffffff",
-    "header_color": "#1f3a5f",
-    "accent_color": "#1a73e8",
-    "heading_color": "#1f3a5f",
-    "text_color": "#202124",
+    "header_color": "#0f172a",
+    "accent_color": "#3b82f6",
+    "heading_color": "#0f172a",
+    "text_color": "#1f2937",
     "page_color": "#ffffff",
-    "background_color": "#eef1f5",
+    "background_color": "#f3f5fa",
     "text_size": "15",
+}
+# The previous (Google-Docs style) design. Sites still using it are moved to the new one.
+OLD_DESIGN = {
+    "header_color": "#1f3a5f", "accent_color": "#1a73e8", "heading_color": "#1f3a5f",
+    "text_color": "#202124", "page_color": "#ffffff", "background_color": "#eef1f5",
 }
 COLOR_KEYS = ["title_color", "header_color", "accent_color", "heading_color",
               "text_color", "page_color", "background_color"]
@@ -215,6 +231,11 @@ def init_db() -> None:
                 created_at TEXT NOT NULL,
                 PRIMARY KEY (poll_id, username)
             );
+            CREATE TABLE IF NOT EXISTS remember_tokens (
+                token_hash TEXT PRIMARY KEY,       -- SHA-256 of the cookie value
+                username   TEXT NOT NULL COLLATE NOCASE,
+                expires_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS presence (
                 session_id TEXT PRIMARY KEY,       -- one row per open browser tab
                 username   TEXT,                   -- NULL for visitors who aren't logged in
@@ -229,6 +250,10 @@ def init_db() -> None:
         user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
         if "avatar" not in user_cols:
             conn.execute("ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''")
+        if "mc_name" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN mc_name TEXT NOT NULL DEFAULT ''")
+        if "appear_offline" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN appear_offline INTEGER NOT NULL DEFAULT 0")
         chat_cols = {r["name"] for r in conn.execute("PRAGMA table_info(chat)")}
         if "channel" not in chat_cols:
             conn.execute("ALTER TABLE chat ADD COLUMN channel TEXT NOT NULL DEFAULT 'server'")
@@ -248,6 +273,14 @@ def init_db() -> None:
             conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?,?)", (key, value))
         # Remove the stored word list from the old swear filter.
         conn.execute("DELETE FROM settings WHERE key IN ('chat_filter', 'blocked_words')")
+        # Move colours still on the old Google-Docs preset to the new sleek preset
+        # (colours an admin picked themselves are left alone).
+        if not conn.execute("SELECT 1 FROM meta WHERE key = 'design_v2'").fetchone():
+            for key, old in OLD_DESIGN.items():
+                conn.execute("UPDATE settings SET value = ? WHERE key = ? AND lower(value) = ?",
+                             (DEFAULT_SETTINGS[key], key, old))
+            conn.execute("INSERT INTO meta(key, value) VALUES ('design_v2', ?)", (now_iso(),))
+        conn.execute("DELETE FROM remember_tokens WHERE expires_at < ?", (now_iso(),))
 
         # One-time clean-up of the starter text from an older version.
         if not conn.execute("SELECT 1 FROM meta WHERE key = 'v3_cleanup'").fetchone():
@@ -255,21 +288,43 @@ def init_db() -> None:
             conn.execute("INSERT INTO meta(key, value) VALUES ('v3_cleanup', ?)", (now_iso(),))
 
 
+def to_eastern(iso: str) -> datetime:
+    """Stored times are UTC; everything on the site is shown in US Eastern time."""
+    dt = datetime.fromisoformat(iso)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(EASTERN)
+
+
 def fmt_time(iso: str | None) -> str:
+    """e.g. 'Dec 02, 2026 · 4:10 PM EST'."""
     try:
-        return datetime.fromisoformat(iso).astimezone().strftime("%b %d, %Y · %I:%M %p")
+        dt = to_eastern(iso)
+        return dt.strftime("%b %d, %Y · ") + dt.strftime("%I:%M %p %Z").lstrip("0")
     except Exception:
         return iso or ""
 
 
 def fmt_clock(iso: str) -> str:
+    """Short time for chat bubbles, e.g. '4:10 PM'."""
     try:
-        dt = datetime.fromisoformat(iso).astimezone()
-        if dt.date() == datetime.now().astimezone().date():
-            return dt.strftime("%I:%M %p")
-        return dt.strftime("%b %d, %I:%M %p")
+        return to_eastern(iso).strftime("%I:%M %p").lstrip("0")
     except Exception:
         return iso
+
+
+def fmt_day(iso: str) -> str:
+    """Chat date divider: 'Today', 'Yesterday', or a date (Eastern time)."""
+    try:
+        d = to_eastern(iso).date()
+    except Exception:
+        return ""
+    today = datetime.now(EASTERN).date()
+    if d == today:
+        return "Today"
+    if d == today - timedelta(days=1):
+        return "Yesterday"
+    return d.strftime("%B %d, %Y")
 
 
 def esc(text: str) -> str:
@@ -365,6 +420,98 @@ def login(username: str, password: str) -> str | None:
     return None
 
 
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def create_remember_token(username: str) -> str:
+    """New random token for the browser cookie; only its hash is stored."""
+    token = secrets.token_urlsafe(32)
+    expires = (datetime.now(timezone.utc) + timedelta(days=REMEMBER_DAYS)).isoformat(timespec="seconds")
+    with db() as conn:
+        conn.execute("INSERT INTO remember_tokens(token_hash, username, expires_at) VALUES (?,?,?)",
+                     (_token_hash(token), username, expires))
+    return token
+
+
+def user_from_token(token: str | None) -> str | None:
+    if not isinstance(token, str) or not token:
+        return None
+    with db() as conn:
+        row = conn.execute(
+            "SELECT u.username FROM remember_tokens t JOIN users u ON u.username = t.username "
+            "WHERE t.token_hash = ? AND t.expires_at > ?",
+            (_token_hash(token), now_iso()),
+        ).fetchone()
+    return row["username"] if row else None
+
+
+def forget_token(token: str | None) -> None:
+    if isinstance(token, str) and token:
+        with db() as conn:
+            conn.execute("DELETE FROM remember_tokens WHERE token_hash = ?", (_token_hash(token),))
+
+
+def forget_all_tokens(username: str) -> None:
+    with db() as conn:
+        conn.execute("DELETE FROM remember_tokens WHERE username = ?", (username,))
+
+
+def change_password(username: str, current: str, new: str) -> str | None:
+    """Returns an error message, or None on success. Logs out every remembered device."""
+    if not login(username, current):
+        return "Your current password is wrong."
+    if len(new) < 6:
+        return "The new password must be at least 6 characters."
+    salt = secrets.token_hex(16)
+    with db() as conn:
+        conn.execute("UPDATE users SET pw_hash = ?, salt = ? WHERE username = ?",
+                     (hash_pw(new, salt), salt, username))
+    forget_all_tokens(username)
+    return None
+
+
+def delete_account(username: str) -> None:
+    """Removes the account. Their old chat messages and votes stay, like on WhatsApp."""
+    with db() as conn:
+        conn.execute("DELETE FROM users WHERE username = ?", (username,))
+        conn.execute("DELETE FROM presence WHERE username = ?", (username,))
+    forget_all_tokens(username)
+    profiles.clear()
+
+
+def set_browser_cookie(value: str | None) -> None:
+    """Save (or, with None, remove) the remember-me cookie in the visitor's browser."""
+    if value is None:
+        cookie = f"{REMEMBER_COOKIE}=; path=/; max-age=0; SameSite=Lax"
+    else:
+        cookie = f"{REMEMBER_COOKIE}={value}; path=/; max-age={REMEMBER_DAYS * 86400}; SameSite=Lax"
+    components.html(
+        "<script>"
+        f"var c = {json.dumps(cookie)};"
+        "try { if (window.parent.location.protocol === 'https:') c += '; Secure'; } catch (e) {}"
+        "window.parent.document.cookie = c;"
+        "</script>",
+        height=0,
+    )
+
+
+def log_in(username: str, remember: bool) -> None:
+    st.session_state["user"] = username
+    if remember:
+        st.session_state["cookie_action"] = ("set", create_remember_token(username))
+
+
+def log_out(everywhere: bool = False) -> None:
+    user = current_user()
+    forget_token(st.context.cookies.get(REMEMBER_COOKIE))
+    if everywhere and user:
+        forget_all_tokens(user)
+    st.session_state.pop("user", None)
+    st.session_state["logged_out"] = True          # don't log straight back in from the old cookie
+    st.session_state["cookie_action"] = ("clear", None)
+
+
 def current_user() -> str | None:
     return st.session_state.get("user")
 
@@ -389,124 +536,183 @@ def can_edit_tab(tab: sqlite3.Row) -> bool:
 # ---------------------------------------------------------------------------
 CSS = Template("""
 <style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+
 html, body, .stApp, .stMarkdown, p, li, td, th, label, input, textarea, button {
-    font-family: Arial, Helvetica, sans-serif !important;
+    font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif !important;
 }
 .stApp { background: $background_color; }
 #MainMenu, footer, [data-testid="stDecoration"] { visibility: hidden; }
+.block-container { max-width: 1080px !important; padding: 28px 28px 48px !important; }
+@media (max-width: 760px) { .block-container { padding: 12px 16px 32px !important; } }
 
-/* The page */
-.block-container {
-    max-width: 980px !important;
-    background: $page_color;
-    margin: 28px auto 40px !important;
-    padding: 0 64px 40px !important;
-    border: 1px solid #dadce0;
-    box-shadow: 0 1px 3px rgba(60,64,67,.15), 0 6px 18px rgba(60,64,67,.10);
-}
-
-/* Title header band */
+/* ---- Hero ---- */
 .tg-header {
-    margin: 0 -64px 8px;
-    padding: 56px 64px 44px;
-    background: $header_color;
-    border-bottom: 5px solid $accent_color;
-    text-align: center;
+    position: relative; overflow: hidden;
+    border-radius: 22px; padding: 56px 32px 48px; margin-bottom: 22px; text-align: center;
+    background:
+        radial-gradient(1200px 300px at 10% -10%, rgba(255,255,255,.14), transparent 60%),
+        radial-gradient(700px 300px at 110% 120%, rgba(255,255,255,.10), transparent 60%),
+        linear-gradient(135deg, $header_color 0%, $accent_color 140%);
+    box-shadow: 0 20px 40px -20px rgba(15,23,42,.45);
+}
+.tg-header::after {   /* faint block grid, a nod to Minecraft */
+    content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .07;
+    background-image: linear-gradient(#fff 1px, transparent 1px), linear-gradient(90deg, #fff 1px, transparent 1px);
+    background-size: 28px 28px;
 }
 .tg-title {
+    position: relative; z-index: 1;
     font-size: ${title_size}px; font-weight: 800; color: $title_color;
-    line-height: 1.05; letter-spacing: -0.5px; margin: 0;
+    line-height: 1.02; letter-spacing: -0.03em; margin: 0;
 }
 .tg-pill {
-    display: inline-block; margin-top: 16px; padding: 6px 16px;
-    border: 1.5px solid $title_color; color: $title_color; opacity: .9;
-    font-size: 12px; font-weight: 700; letter-spacing: 3px; text-transform: uppercase;
+    position: relative; z-index: 1; display: inline-block; margin-top: 18px; padding: 7px 16px;
+    border-radius: 999px; background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.25);
+    color: $title_color; font-size: 12px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase;
+    backdrop-filter: blur(6px);
 }
-.tg-subtitle { color: $title_color; opacity: .85; font-size: 17px; margin: 16px 0 0; }
-
+.tg-subtitle { position: relative; z-index: 1; color: $title_color; opacity: .85; font-size: 17px; margin: 16px 0 0; }
 @media (max-width: 760px) {
-    .block-container { padding: 0 18px 28px !important; margin: 0 !important; }
-    .tg-header { margin: 0 -18px 8px; padding: 36px 18px 28px; }
+    .tg-header { padding: 36px 18px 30px; border-radius: 18px; }
     .tg-title { font-size: calc(${title_size}px * .6); }
 }
 
-/* Body text */
-.stMarkdown p, .stMarkdown li { font-size: ${text_size}px; line-height: 1.65; color: $text_color; }
-.stMarkdown h1, .stMarkdown h2, .stMarkdown h3, .stMarkdown h4 { color: $heading_color !important; }
-.stMarkdown hr { border-color: #dadce0; }
+/* ---- Text ---- */
+.stMarkdown p, .stMarkdown li { font-size: ${text_size}px; line-height: 1.7; color: $text_color; }
+.stMarkdown h1, .stMarkdown h2, .stMarkdown h3, .stMarkdown h4 { color: $heading_color !important; letter-spacing: -0.01em; }
+.tg-section-title { font-size: 26px; font-weight: 800; color: $heading_color; margin: 6px 0 16px; letter-spacing: -0.02em; }
 
-.tg-section-title {
-    font-size: 24px; font-weight: 700; color: $heading_color;
-    margin: 10px 0 16px; padding-bottom: 8px; border-bottom: 2px solid $accent_color;
+/* ---- Tabs: segmented pill bar ---- */
+.stTabs [role="tablist"] {
+    display: inline-flex !important; width: auto !important; max-width: 100%; flex-wrap: wrap;
+    gap: 4px; padding: 5px; background: $page_color; border-radius: 14px; border: 1px solid #e8ebf2 !important;
+    box-shadow: 0 1px 2px rgba(16,24,40,.05), 0 4px 12px -6px rgba(16,24,40,.10);
 }
+.stTabs [role="tablist"]::after, .stTabs [role="tablist"]::before { display: none !important; }
+.stTabs [role="tablist"] + *, .stTabs [data-orientation="horizontal"] { border-bottom: none !important; box-shadow: none !important; }
+.stTabs [role="tab"] {
+    padding: 8px 16px !important; border-radius: 10px !important; height: auto !important;
+    background: transparent; transition: background .15s, color .15s; cursor: pointer;
+}
+.stTabs [role="tab"] p { font-size: 14.5px !important; font-weight: 600 !important; color: #64748b !important; }
+.stTabs [role="tab"]:hover { background: rgba(100,116,139,.09); }
+.stTabs [role="tab"]:hover p { color: $heading_color !important; }
+.stTabs [role="tab"][aria-selected="true"] { background: $accent_color !important; }
+.stTabs [role="tab"][aria-selected="true"] p,
+.stTabs [role="tab"][aria-selected="true"] span { color: #fff !important; }
+.stTabs .react-aria-SelectionIndicator { display: none !important; }
+.stTabs [role="tabpanel"] { padding-top: 18px; }
 
-/* Side boxes formatted like doc tables */
-.tg-card { border: 1px solid #dadce0; margin-bottom: 16px; background: $page_color; padding-bottom: 6px; }
+/* ---- Cards ---- */
+.tg-card, [data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"]) {
+    border-radius: 16px !important;
+}
+.tg-card {
+    background: $page_color; border-radius: 16px; padding: 16px 18px; margin-bottom: 16px;
+    box-shadow: 0 1px 2px rgba(16,24,40,.05), 0 8px 24px -12px rgba(16,24,40,.12); border: 1px solid #e8ebf2;
+}
 .tg-card h4 {
-    margin: 0; padding: 9px 12px; background: #f8f9fa; border-bottom: 1px solid #dadce0;
-    font-size: 12px; font-weight: 700; color: $heading_color; letter-spacing: .6px; text-transform: uppercase;
+    margin: 0 0 10px; font-size: 11.5px; font-weight: 700; color: #64748b;
+    letter-spacing: .1em; text-transform: uppercase;
 }
-.tg-card > *:not(h4) { margin-left: 12px !important; margin-right: 12px !important; }
-.tg-row { display: flex; justify-content: space-between; padding: 8px 0;
-          border-bottom: 1px solid #f1f3f4; font-size: 13.5px; gap: 10px; }
+[data-testid="stVerticalBlockBorderWrapper"] {
+    border-radius: 16px !important; border-color: #e8ebf2 !important; background: $page_color;
+    box-shadow: 0 1px 2px rgba(16,24,40,.04);
+}
+.tg-row { display: flex; justify-content: space-between; padding: 9px 0;
+          border-bottom: 1px solid #eef1f6; font-size: 13.5px; gap: 10px; }
 .tg-row:last-child { border-bottom: none; }
-.tg-row .k { color: #5f6368; }
-.tg-row .val { color: $text_color; text-align: right; word-break: break-all; }
-.tg-staff { display: flex; align-items: center; gap: 10px; padding: 7px 0; font-size: 13.5px; }
-.tg-staff img { width: 22px; height: 22px; image-rendering: pixelated; }
-.tg-staff .n { color: $text_color; }
-.tg-dot { width: 8px; height: 8px; border-radius: 50%; background: #1e8e3e; flex: none; }
+.tg-row .k { color: #64748b; }
+.tg-row .val { color: $text_color; font-weight: 600; text-align: right; word-break: break-all; }
+.tg-staff { display: flex; align-items: center; gap: 10px; padding: 6px 0; font-size: 13.5px; }
+.tg-staff img { width: 26px; height: 26px; border-radius: 8px; image-rendering: pixelated; }
+.tg-staff .n { color: $text_color; font-weight: 500; }
+.tg-dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; flex: none;
+          box-shadow: 0 0 0 3px rgba(34,197,94,.18); }
 
 .tg-badge {
-    display: inline-block; padding: 0 6px; border: 1px solid $accent_color;
-    font-size: 10px; font-weight: 700; color: $accent_color; margin-left: 6px;
-    vertical-align: middle; letter-spacing: .5px; border-radius: 2px; text-transform: uppercase;
+    display: inline-block; padding: 1px 8px; border-radius: 999px; margin-left: 6px; vertical-align: middle;
+    font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
+    color: $accent_color; background: color-mix(in srgb, $accent_color 12%, transparent);
+    border: 1px solid color-mix(in srgb, $accent_color 30%, transparent);
 }
-.tg-meta { font-size: 12px; color: #5f6368; }
-.tg-empty { color: #9aa0a6; font-style: italic; padding: 3rem 0; text-align: center; }
-.tg-footer {
-    margin-top: 48px; padding-top: 14px; border-top: 1px solid #dadce0;
-    text-align: center; font-size: 11px; color: #80868b; line-height: 1.6;
-}
+.tg-meta { font-size: 12.5px; color: #64748b; }
+.tg-empty { color: #94a3b8; padding: 3rem 0; text-align: center; }
+.tg-footer { margin-top: 48px; text-align: center; font-size: 12px; color: #94a3b8; line-height: 1.7; }
 
-/* Active players table */
-.tg-players { width: 100%; border-collapse: collapse; font-size: 14px; }
-.tg-players th {
-    text-align: left; background: #f8f9fa; color: $heading_color; font-size: 12px;
-    text-transform: uppercase; letter-spacing: .6px; padding: 9px 12px; border: 1px solid #dadce0;
-}
-.tg-players td { padding: 8px 12px; border: 1px solid #dadce0; color: $text_color; vertical-align: middle; }
-.tg-players td img { width: 22px; height: 22px; image-rendering: pixelated; vertical-align: middle; margin-right: 10px; }
-.tg-rank {
-    display: inline-block; padding: 2px 10px; border-radius: 2px; color: #fff;
-    font-size: 11px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase;
-}
-.tg-banned { text-decoration: line-through; color: #9aa0a6 !important; }
+/* ---- Widgets ---- */
+.stButton button, .stFormSubmitButton button, [data-testid="stPopover"] button { border-radius: 10px !important; font-weight: 600; }
+.stTextInput input, .stTextArea textarea, [data-baseweb="select"] > div { border-radius: 10px !important; }
+[data-testid="stExpander"] details { border-radius: 14px !important; border-color: #e8ebf2 !important; background: $page_color; }
+section[data-testid="stSidebar"] { background: $page_color; border-right: 1px solid #e8ebf2; }
+
+/* ---- Active players ---- */
+.tg-players { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 14px;
+              background: $page_color; border: 1px solid #e8ebf2; border-radius: 14px; overflow: hidden; }
+.tg-players th { text-align: left; background: #f8fafc; color: #64748b; font-size: 11.5px; font-weight: 700;
+                 text-transform: uppercase; letter-spacing: .08em; padding: 11px 14px; border-bottom: 1px solid #e8ebf2; }
+.tg-players td { padding: 10px 14px; border-bottom: 1px solid #f1f4f9; color: $text_color; vertical-align: middle; }
+.tg-players tr:last-child td { border-bottom: none; }
+.tg-players td img { width: 26px; height: 26px; border-radius: 8px; image-rendering: pixelated; vertical-align: middle; margin-right: 10px; }
+.tg-rank { display: inline-block; padding: 3px 10px; border-radius: 999px; color: #fff;
+           font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.tg-banned { text-decoration: line-through; color: #94a3b8 !important; }
 .tg-counts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
-.tg-counts span { font-size: 12.5px; border: 1px solid #dadce0; padding: 4px 10px; color: $text_color; }
+.tg-counts span { font-size: 12.5px; background: $page_color; border: 1px solid #e8ebf2;
+                  border-radius: 999px; padding: 4px 12px 4px 4px; color: $text_color; }
 
-/* Voting */
-.tg-poll-tag {
-    display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: 1px;
-    text-transform: uppercase; padding: 2px 8px; margin-right: 6px; border: 1px solid #dadce0; color: #5f6368;
-}
-.tg-poll-tag.staff { border-color: $accent_color; color: $accent_color; }
-.tg-poll-tag.closed { background: #3c4043; border-color: #3c4043; color: #fff; }
-.tg-bar-row { margin: 10px 0; }
-.tg-bar-label { display: flex; justify-content: space-between; font-size: 13.5px; color: $text_color; margin-bottom: 4px; }
+/* ---- Voting ---- */
+.tg-poll-tag { display: inline-block; font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
+               padding: 3px 10px; margin-right: 6px; border-radius: 999px; background: #f1f5f9; color: #475569; }
+.tg-poll-tag.staff { background: color-mix(in srgb, $accent_color 12%, transparent); color: $accent_color; }
+.tg-poll-tag.closed { background: #0f172a; color: #fff; }
+.tg-bar-row { margin: 12px 0; }
+.tg-bar-label { display: flex; justify-content: space-between; font-size: 13.5px; color: $text_color; margin-bottom: 6px; }
 .tg-bar-label .mine { font-weight: 700; }
-.tg-bar { height: 10px; background: #f1f3f4; border: 1px solid #e0e3e7; }
-.tg-bar > div { height: 100%; background: $accent_color; }
-.tg-bar.win > div { background: $heading_color; }
+.tg-bar { height: 10px; background: #eef2f7; border-radius: 999px; overflow: hidden; }
+.tg-bar > div { height: 100%; background: $accent_color; border-radius: 999px; }
+.tg-bar.win > div { background: #22c55e; }
 
-/* Tabs */
-.stTabs [data-baseweb="tab-list"] { gap: 28px; border-bottom: 1px solid #dadce0; flex-wrap: wrap; }
-.stTabs [data-baseweb="tab"] { padding: 14px 2px; font-size: 15px; color: #5f6368; background: none; }
-.stTabs [aria-selected="true"] { color: $accent_color !important; font-weight: 700; }
-.stTabs [data-baseweb="tab-highlight"] { background-color: $accent_color !important; }
-
-[data-testid="stVerticalBlockBorderWrapper"] { border-radius: 0 !important; border-color: #dadce0 !important; }
-section[data-testid="stSidebar"] { background: #f8f9fa; border-right: 1px solid #dadce0; }
+/* ---- WhatsApp-style chat ---- */
+.wa { border-radius: 18px; overflow: hidden; border: 1px solid #e3e6ea;
+      box-shadow: 0 1px 2px rgba(16,24,40,.05), 0 12px 30px -16px rgba(16,24,40,.25); }
+.wa-head { background: #008069; color: #fff; padding: 12px 16px; display: flex; align-items: center; gap: 12px; }
+.wa-head .ic { width: 40px; height: 40px; border-radius: 50%; background: rgba(255,255,255,.2);
+               display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 16px; }
+.wa-head .t { font-weight: 600; font-size: 16px; line-height: 1.2; }
+.wa-head .s { font-size: 12.5px; opacity: .85; }
+.wa-body {
+    height: 500px; overflow-y: auto; display: flex; flex-direction: column-reverse;   /* stays scrolled to the newest */
+    padding: 10px 5%; background-color: #efeae2;
+    background-image: radial-gradient(rgba(0,0,0,.045) 1px, transparent 1px); background-size: 18px 18px;
+}
+.wa-list { display: flex; flex-direction: column; }
+.wa-day { align-self: center; background: #fff; color: #54656f; font-size: 12px; font-weight: 500;
+          padding: 5px 12px; border-radius: 8px; margin: 12px 0 6px; box-shadow: 0 1px .5px rgba(11,20,26,.13); }
+.wa-row { display: flex; align-items: flex-start; gap: 6px; margin-top: 2px; }
+.wa-row.first { margin-top: 10px; }
+.wa-row.me { justify-content: flex-end; }
+.wa-av { width: 28px; height: 28px; border-radius: 50%; image-rendering: pixelated; flex: none; }
+.wa-av.blank { visibility: hidden; }
+.wa-b { position: relative; max-width: min(72%, 520px); padding: 6px 9px 7px; border-radius: 8px;
+        background: #fff; color: #111b21; font-size: 14.2px; line-height: 1.4;
+        box-shadow: 0 1px .5px rgba(11,20,26,.13); }
+.wa-row.me .wa-b { background: #d9fdd3; }
+.wa-row.first.them .wa-b { border-top-left-radius: 0; }
+.wa-row.first.me .wa-b { border-top-right-radius: 0; }
+.wa-row.first.them .wa-b::before { content: ""; position: absolute; top: 0; left: -8px;
+    border-top: 8px solid #fff; border-left: 8px solid transparent; }
+.wa-row.first.me .wa-b::before { content: ""; position: absolute; top: 0; right: -8px;
+    border-top: 8px solid #d9fdd3; border-right: 8px solid transparent; }
+.wa-name { font-size: 12.8px; font-weight: 600; margin-bottom: 1px; }
+.wa-name .tg-badge { font-size: 9px; padding: 0 6px; }
+.wa-text { white-space: pre-wrap; word-wrap: break-word; overflow-wrap: anywhere; }
+.wa-time { float: right; font-size: 11px; color: #667781; margin: 7px 0 -3px 12px; white-space: nowrap; }
+.wa-empty { align-self: center; margin: auto; background: #fff8c5; color: #54656f; font-size: 12.5px;
+            padding: 8px 14px; border-radius: 8px; box-shadow: 0 1px .5px rgba(11,20,26,.13); }
+[data-testid="stChatInput"] { border-radius: 24px !important; }
+[data-testid="stChatInput"] textarea { border-radius: 24px !important; }
 </style>
 """)
 
@@ -527,28 +733,48 @@ def badge_html(user: str) -> str:
 
 
 @st.cache_data(ttl=5, show_spinner=False)
-def avatar_choices() -> dict[str, str]:
-    """username (lower-case) -> chosen head key, for accounts that picked one."""
+def profiles() -> dict[str, dict]:
+    """username (lower-case) -> profile settings for every account."""
     with db() as conn:
-        rows = conn.execute("SELECT username, avatar FROM users WHERE avatar != ''").fetchall()
-    return {r["username"].lower(): r["avatar"] for r in rows if r["avatar"] in HEAD_KEYS}
+        rows = conn.execute("SELECT username, avatar, mc_name, appear_offline, created_at FROM users").fetchall()
+    return {
+        r["username"].lower(): {
+            "avatar": r["avatar"] if r["avatar"] in HEAD_KEYS else "",
+            "mc_name": r["mc_name"],
+            "offline": bool(r["appear_offline"]),
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    }
+
+
+def profile(name: str | None) -> dict:
+    return profiles().get((name or "").lower(), {"avatar": "", "mc_name": "", "offline": False, "created_at": ""})
 
 
 def head_src(key: str, size: int = 32) -> str:
-    """Image URL for a mob head key, or for a player's own skin when given their name."""
+    """Image URL for a mob head key, or for a Minecraft player's skin when given their name."""
     return f"https://mc-heads.net/avatar/{key}/{size}"
 
 
 def avatar_url(name: str, size: int = 32) -> str:
-    """Image URL for a username's chosen head."""
-    return head_src(avatar_choices().get(name.lower()) or name, size)
+    """Chosen mob head, else the skin of their Minecraft name, else of their username."""
+    p = profile(name)
+    return head_src(p["avatar"] or p["mc_name"] or name, size)
+
+
+def update_profile(user: str, **fields) -> None:
+    allowed = {"avatar", "mc_name", "appear_offline"}
+    with db() as conn:
+        for k, v in fields.items():
+            if k in allowed:
+                conn.execute(f"UPDATE users SET {k} = ? WHERE username = ?", (v, user))
+    profiles.clear()
 
 
 def set_avatar(user: str, key: str) -> None:
     if key in HEAD_KEYS:
-        with db() as conn:
-            conn.execute("UPDATE users SET avatar = ? WHERE username = ?", (key, user))
-        avatar_choices.clear()
+        update_profile(user, avatar=key)
 
 
 @st.dialog("Choose your head", width="large")
@@ -556,7 +782,8 @@ def head_picker() -> None:
     user = current_user()
     if not user:
         return
-    current = avatar_choices().get(user.lower(), "")
+    current = profile(user)["avatar"]
+    own = profile(user)["mc_name"] or user
     st.caption("Pick the head shown next to your name in chat and around the website.")
     per_row = 6
     for start in range(0, len(HEAD_CHOICES), per_row):
@@ -564,7 +791,7 @@ def head_picker() -> None:
         for col, (key, label) in zip(cols, HEAD_CHOICES[start:start + per_row]):
             with col:
                 st.markdown(
-                    f'<div style="text-align:center"><img src="{head_src(key or user, 64)}" width="56" '
+                    f'<div style="text-align:center"><img src="{head_src(key or own, 64)}" width="56" '
                     f'height="56" style="image-rendering:pixelated" alt=""></div>',
                     unsafe_allow_html=True,
                 )
@@ -611,10 +838,13 @@ def sidebar_account() -> None:
             st.caption("Moderator — you can add and edit your own tabs.")
         else:
             st.caption("Member account — you can chat in Server Chat.")
-        if st.button("Change head", icon=":material/face:", use_container_width=True):
+        c1, c2 = st.columns(2)
+        if c1.button("Head", icon=":material/face:", use_container_width=True, help="Change your head"):
             head_picker()
-        if st.button("Log out", use_container_width=True):
-            st.session_state.pop("user", None)
+        if c2.button("Settings", icon=":material/settings:", use_container_width=True, help="Account settings"):
+            account_settings()
+        if st.button("Log out", icon=":material/logout:", use_container_width=True):
+            log_out()
             st.rerun()
         return
 
@@ -623,10 +853,11 @@ def sidebar_account() -> None:
         with st.form("login_form"):
             u = st.text_input("Username")
             p = st.text_input("Password", type="password")
+            remember = st.checkbox("Remember me", help=f"Stay logged in on this device for {REMEMBER_DAYS} days.")
             if st.form_submit_button("Log in", use_container_width=True, type="primary"):
                 name = login(u, p)
                 if name:
-                    st.session_state["user"] = name
+                    log_in(name, remember)
                     st.rerun()
                 else:
                     st.error("Wrong username or password.")
@@ -637,6 +868,8 @@ def sidebar_account() -> None:
             p2 = st.text_input("Confirm password", type="password")
             code = st.text_input("Staff code (staff only)", type="password",
                                  help="Only needed for staff accounts.")
+            remember = st.checkbox("Remember me", key="remember_signup",
+                                   help=f"Stay logged in on this device for {REMEMBER_DAYS} days.")
             if st.form_submit_button("Create account", use_container_width=True, type="primary"):
                 if p != p2:
                     st.error("Passwords don't match.")
@@ -645,8 +878,72 @@ def sidebar_account() -> None:
                     if err:
                         st.error(err)
                     else:
-                        st.session_state["user"] = login(u, p)
+                        log_in(login(u, p), remember)
                         st.rerun()
+
+
+@st.dialog("Account settings", width="large")
+def account_settings() -> None:
+    user = current_user()
+    if not user:
+        return
+    p = profile(user)
+    joined = fmt_time(p["created_at"]).split(" · ")[0] if p["created_at"] else "—"
+    role = "Admin" if is_admin() else (player_rank(user) or "Member")
+    st.markdown(
+        f'<div class="tg-staff" style="padding-bottom:10px"><img src="{avatar_url(user, 64)}" '
+        f'style="width:48px;height:48px;border-radius:12px"><div><div style="font-weight:700;font-size:17px">'
+        f'{esc(user)} {badge_html(user)}</div><div class="tg-meta">{esc(role)} · Joined {esc(joined)}</div></div></div>',
+        unsafe_allow_html=True,
+    )
+    t_profile, t_security, t_danger = st.tabs(["Profile", "Password & devices", "Delete account"])
+
+    with t_profile:
+        with st.form("profile_form"):
+            mc = st.text_input(
+                "Minecraft username", value=p["mc_name"], max_chars=16,
+                help="Used for your head when you pick 'My skin'. Leave blank to use your website username.",
+            )
+            offline = st.toggle("Appear offline", value=p["offline"],
+                                help="Hide yourself from the 'Online now' list.")
+            if st.form_submit_button("Save profile", type="primary"):
+                mc = mc.strip()
+                if mc and not re.fullmatch(r"[A-Za-z0-9_]{3,16}", mc):
+                    st.error("Minecraft usernames are 3–16 letters, numbers or underscores.")
+                else:
+                    update_profile(user, mc_name=mc, appear_offline=int(offline))
+                    st.rerun()
+
+    with t_security:
+        with st.form("password_form", clear_on_submit=True):
+            cur = st.text_input("Current password", type="password")
+            new = st.text_input("New password", type="password")
+            new2 = st.text_input("Confirm new password", type="password")
+            if st.form_submit_button("Change password", type="primary"):
+                if new != new2:
+                    st.error("The new passwords don't match.")
+                else:
+                    err = change_password(user, cur, new)
+                    if err:
+                        st.error(err)
+                    else:
+                        st.session_state["cookie_action"] = ("clear", None)
+                        st.success("Password changed. Other devices have been logged out.")
+        st.divider()
+        st.markdown("**Remembered devices**")
+        st.caption("Log out on every phone and computer where you ticked 'Remember me', including this one.")
+        if st.button("Log out of all devices", icon=":material/devices:"):
+            log_out(everywhere=True)
+            st.rerun()
+
+    with t_danger:
+        st.warning("This permanently deletes your account. Your old chat messages and votes stay on the site.",
+                   icon=":material/warning:")
+        confirm = st.text_input(f"Type your username ({user}) to confirm")
+        if st.button("Delete my account", type="primary", disabled=confirm.strip() != user):
+            delete_account(user)
+            log_out()
+            st.rerun()
 
 
 def manage_tabs_panel() -> None:
@@ -1129,12 +1426,31 @@ def tab_voting(tab: sqlite3.Row, s: dict) -> None:
 # ---------------------------------------------------------------------------
 # Who's online
 # ---------------------------------------------------------------------------
+def online_people() -> tuple[list[str], int]:
+    """(logged-in names, number of visitors not logged in) seen in the last 30 seconds.
+    People who chose 'Appear offline' are left out."""
+    cutoff = datetime.now(timezone.utc).timestamp() - ONLINE_WINDOW_SECONDS
+    with db() as conn:
+        rows = conn.execute("SELECT username, last_seen FROM presence").fetchall()
+    online = [r for r in rows if datetime.fromisoformat(r["last_seen"]).timestamp() >= cutoff]
+    # A person with several tabs open is only listed once.
+    names = sorted({r["username"] for r in online
+                    if r["username"] and not profile(r["username"])["offline"]}, key=str.lower)
+    guests = sum(1 for r in online if not r["username"])
+    return names, guests
+
+
+def _you_label(name: str) -> str:
+    if name != current_user():
+        return ""
+    return " (you, hidden)" if profile(name)["offline"] else " (you)"
+
+
 @st.fragment(run_every=PRESENCE_REFRESH_SECONDS)
 def online_panel() -> None:
     """Record that this browser tab is open, then list everyone currently online."""
     sid = st.session_state.setdefault("presence_id", secrets.token_hex(12))
     now = datetime.now(timezone.utc)
-    cutoff = (now.timestamp() - ONLINE_WINDOW_SECONDS)
     with db() as conn:
         conn.execute(
             "INSERT INTO presence(session_id, username, last_seen) VALUES (?,?,?) "
@@ -1144,17 +1460,15 @@ def online_panel() -> None:
         # Forget tabs that closed more than a day ago.
         conn.execute("DELETE FROM presence WHERE last_seen < ?",
                      (datetime.fromtimestamp(now.timestamp() - 86400, timezone.utc).isoformat(timespec="seconds"),))
-        rows = conn.execute("SELECT username, last_seen FROM presence").fetchall()
-
-    online = [r for r in rows if datetime.fromisoformat(r["last_seen"]).timestamp() >= cutoff]
-    # A person with several tabs open is only listed once.
-    names = sorted({r["username"] for r in online if r["username"]}, key=str.lower)
-    guests = sum(1 for r in online if not r["username"])
+    names, guests = online_people()
+    me = current_user()
+    if me and profile(me)["offline"] and me not in names:
+        names = sorted(names + [me], key=str.lower)   # you still see yourself
 
     st.subheader(f"Online now · {len(names) + guests}", anchor=False)
     people = "".join(
         f'<div class="tg-staff"><span class="tg-dot"></span><img src="{avatar_url(n)}" alt="">'
-        f'<span class="n">{esc(n)}{" (you)" if n == current_user() else ""}</span>{badge_html(n)}</div>'
+        f'<span class="n">{esc(n)}{_you_label(n)}</span>{badge_html(n)}</div>'
         for n in names
     )
     if guests:
@@ -1178,11 +1492,51 @@ def tab_chat() -> None:
         chat_room("server")
     with staff_tab:
         if is_mod():
-            st.caption("Private chat for staff: admins, Owners and Moderators.")
             chat_room("staff")
         else:
             st.markdown('<div class="tg-empty">Staff Chat is only visible to staff.</div>',
                         unsafe_allow_html=True)
+
+
+# Sender-name colours inside chat bubbles, like WhatsApp group chats.
+NAME_COLORS = ["#c2185b", "#1565c0", "#e65100", "#00897b", "#6a1b9a",
+               "#ad1457", "#2e7d32", "#5d4037", "#0277bd", "#9e7700"]
+
+
+def name_color(name: str) -> str:
+    return NAME_COLORS[int(hashlib.md5(name.lower().encode()).hexdigest(), 16) % len(NAME_COLORS)]
+
+
+def chat_html(rows: list, user: str | None, title: str, subtitle: str, icon: str) -> str:
+    """The whole chat window as one block of HTML (messages are escaped, so no HTML gets through)."""
+    parts, prev_user, prev_day = [], None, None
+    for r in rows:
+        day = fmt_day(r["created_at"])
+        if day != prev_day:
+            parts.append(f'<div class="wa-day">{esc(day)}</div>')
+            prev_user = None
+        name = r["username"]
+        mine = user is not None and name == user
+        first = name != prev_user          # first bubble in a run from the same person
+        side = "me" if mine else "them"
+        avatar = "" if mine else (
+            f'<img class="wa-av" src="{esc(avatar_url(name))}" alt="">' if first
+            else '<span class="wa-av blank"></span>'
+        )
+        sender = (f'<div class="wa-name" style="color:{name_color(name)}">{esc(name)}{badge_html(name)}</div>'
+                  if first and not mine else "")
+        parts.append(
+            f'<div class="wa-row {side}{" first" if first else ""}">{avatar}<div class="wa-b">{sender}'
+            f'<span class="wa-text">{esc(r["message"])}</span>'
+            f'<span class="wa-time">{fmt_clock(r["created_at"])}</span></div></div>'
+        )
+        prev_user, prev_day = name, day
+    body = "".join(parts) or '<div class="wa-empty">No messages yet. Start the conversation.</div>'
+    return (
+        f'<div class="wa"><div class="wa-head"><div class="ic">{icon}</div>'
+        f'<div><div class="t">{esc(title)}</div><div class="s">{esc(subtitle)}</div></div></div>'
+        f'<div class="wa-body"><div class="wa-list">{body}</div></div></div>'
+    )
 
 
 @st.fragment(run_every=CHAT_REFRESH_SECONDS)
@@ -1197,26 +1551,28 @@ def chat_room(channel: str) -> None:
             (channel, CHAT_LIMIT),
         ).fetchall()
 
-    with st.container(height=520, border=True):
-        if not rows:
-            st.markdown('<div class="tg-empty">No messages yet.</div>', unsafe_allow_html=True)
-        for row in rows:
-            name = row["username"]
-            with st.chat_message("user" if name == user else "assistant", avatar=avatar_url(name)):
-                cols = st.columns([14, 1]) if is_admin() else [st.container()]
-                with cols[0]:
-                    st.markdown(
-                        f"**{esc(name)}** {badge_html(name)} "
-                        f'<span class="tg-meta">&nbsp;{fmt_clock(row["created_at"])}</span>',
-                        unsafe_allow_html=True,
-                    )
-                    st.text(row["message"])  # plain text: no markdown/HTML injection
-                if is_admin():
-                    if cols[1].button("", icon=":material/delete:", key=f"del_msg_{row['id']}",
-                                      help="Delete message", type="tertiary"):
-                        with db() as conn:
-                            conn.execute("DELETE FROM chat WHERE id = ?", (row["id"],))
-                        rerun_chat()
+    if channel == "staff":
+        title, subtitle, icon = "Staff Chat", "Admins, Owners and Moderators", "S"
+    else:
+        names, guests = online_people()
+        title = f"{s['site_title']} · Server Chat"
+        subtitle = f"{len(names) + guests} online" + (f": {', '.join(names[:6])}" if names else "")
+        icon = esc(s["site_title"][:1].upper() or "#")
+    st.html(chat_html(rows, user, title, subtitle, icon))
+
+    # Admins: delete messages (WhatsApp-style bubbles have no buttons inside them).
+    if is_admin() and rows:
+        with st.expander("Manage messages", icon=":material/delete:"):
+            recent = list(reversed(rows[-50:]))
+            pick = st.selectbox(
+                "Message", [r["id"] for r in recent], key=f"del_pick_{channel}",
+                format_func=lambda i: next(
+                    f"{r['username']}: {r['message'][:60]} · {fmt_clock(r['created_at'])}" for r in recent if r["id"] == i),
+            )
+            if st.button("Delete message", key=f"del_btn_{channel}", icon=":material/delete:"):
+                with db() as conn:
+                    conn.execute("DELETE FROM chat WHERE id = ?", (pick,))
+                rerun_chat()
 
     if not user:
         st.info(s["chat_login_text"] or "Log in to chat.", icon=":material/lock:")
@@ -1260,6 +1616,12 @@ def main() -> None:
     st.set_page_config(page_title=s["site_title"], page_icon=base64.b64decode(CREEPER_ICON_PNG), layout="centered")
     st.markdown(CSS.substitute(s), unsafe_allow_html=True)
 
+    # "Remember me": log back in from the browser cookie on a fresh visit.
+    if "user" not in st.session_state and not st.session_state.get("logged_out"):
+        remembered = user_from_token(st.context.cookies.get(REMEMBER_COOKIE))
+        if remembered:
+            st.session_state["user"] = remembered
+
     with st.sidebar:
         sidebar_account()
         st.divider()
@@ -1277,6 +1639,11 @@ def main() -> None:
         with container:
             render_tab(tab, s)
     footer(s)
+
+    # Save or remove the remember-me cookie after logging in or out.
+    action = st.session_state.pop("cookie_action", None)
+    if action:
+        set_browser_cookie(action[1] if action[0] == "set" else None)
 
 
 main()
