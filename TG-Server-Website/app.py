@@ -545,52 +545,95 @@ def can_edit_tab(tab: sqlite3.Row) -> bool:
 # ---------------------------------------------------------------------------
 CSS = Template("""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Outfit:wght@600;700;800;900&display=swap');
 
 html, body, .stApp, .stMarkdown, p, li, td, th, label, input, textarea, button {
     font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif !important;
 }
 .stApp { background: $background_color; }
 #MainMenu, footer, [data-testid="stDecoration"] { visibility: hidden; }
-.block-container { max-width: 1080px !important; padding: 28px 28px 48px !important; }
+.block-container { max-width: 1080px !important; padding: 64px 28px 48px !important; }
+[data-testid="stHeader"] { background: transparent !important; }
 @media (max-width: 760px) { .block-container { padding: 12px 16px 32px !important; } }
 
 /* ---- Hero ---- */
+@keyframes tg-float { 0%,100% { transform: translate(0,0) scale(1); } 50% { transform: translate(30px,-20px) scale(1.08); } }
+@keyframes tg-shine { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }
+@keyframes tg-pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(34,197,94,.55); } 70% { box-shadow: 0 0 0 7px rgba(34,197,94,0); } }
+@keyframes tg-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+
 .tg-header {
-    position: relative; overflow: hidden;
-    border-radius: 22px; padding: 56px 32px 48px; margin-bottom: 22px; text-align: center;
-    background:
-        radial-gradient(1200px 300px at 10% -10%, rgba(255,255,255,.14), transparent 60%),
-        radial-gradient(700px 300px at 110% 120%, rgba(255,255,255,.10), transparent 60%),
-        linear-gradient(135deg, $header_color 0%, $accent_color 140%);
-    box-shadow: 0 20px 40px -20px rgba(15,23,42,.45);
+    position: relative; overflow: hidden; isolation: isolate;
+    border-radius: 26px; padding: 64px 32px 54px; margin-bottom: 22px; text-align: center;
+    background: linear-gradient(150deg, $header_color 0%, color-mix(in srgb, $header_color 70%, $accent_color) 55%, $accent_color 130%);
+    box-shadow: 0 30px 60px -30px color-mix(in srgb, $header_color 80%, transparent),
+                inset 0 1px 0 rgba(255,255,255,.12);
 }
-.tg-header::after {   /* faint block grid, a nod to Minecraft */
-    content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .07;
+.tg-header .blob { position: absolute; border-radius: 50%; filter: blur(60px); opacity: .55; z-index: -1;
+                   animation: tg-float 14s ease-in-out infinite; }
+.tg-header .b1 { width: 380px; height: 380px; left: -90px; top: -160px; background: $accent_color; }
+.tg-header .b2 { width: 300px; height: 300px; right: -70px; bottom: -150px;
+                 background: color-mix(in srgb, $accent_color 55%, #a855f7); animation-delay: -6s; }
+.tg-header::after {   /* faint block grid, fading out at the edges */
+    content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; opacity: .09;
     background-image: linear-gradient(#fff 1px, transparent 1px), linear-gradient(90deg, #fff 1px, transparent 1px);
-    background-size: 28px 28px;
+    background-size: 32px 32px;
+    -webkit-mask-image: radial-gradient(ellipse at center, #000 30%, transparent 75%);
+            mask-image: radial-gradient(ellipse at center, #000 30%, transparent 75%);
 }
+.tg-header > *:not(.blob) { animation: tg-rise .6s ease-out both; }
+.tg-logo {
+    width: 64px; height: 64px; margin: 0 auto 18px; border-radius: 18px; padding: 8px;
+    background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.22);
+    box-shadow: 0 10px 30px -8px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.2);
+    backdrop-filter: blur(8px);
+}
+.tg-logo img { width: 100%; height: 100%; border-radius: 8px; image-rendering: pixelated; display: block; }
+.tg-kicker { color: $title_color; opacity: .7; font-size: 12px; font-weight: 700; letter-spacing: .32em;
+             text-transform: uppercase; margin-bottom: 10px; }
 .tg-title {
-    position: relative; z-index: 1;
-    font-size: ${title_size}px; font-weight: 800; color: $title_color;
-    line-height: 1.02; letter-spacing: -0.03em; margin: 0;
+    font-family: 'Outfit', 'Inter', sans-serif !important;
+    font-size: ${title_size}px; font-weight: 900; line-height: .98; letter-spacing: -0.035em; margin: 0;
+    background: linear-gradient(100deg, $title_color 0%, $title_color 35%,
+                color-mix(in srgb, $title_color 55%, $accent_color) 50%, $title_color 65%, $title_color 100%);
+    background-size: 200% auto; -webkit-background-clip: text; background-clip: text; color: transparent;
+    animation: tg-rise .6s ease-out both, tg-shine 6s linear infinite;
+    filter: drop-shadow(0 6px 24px rgba(0,0,0,.35));
 }
+.tg-header p.tg-subtitle { color: $title_color !important; opacity: .82; font-size: 17.5px !important;
+                           margin: 16px auto 0; max-width: 640px; line-height: 1.55; }
+.tg-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 24px; }
 .tg-pill {
-    position: relative; z-index: 1; display: inline-block; margin-top: 18px; padding: 7px 16px;
-    border-radius: 999px; background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.25);
-    color: $title_color; font-size: 12px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase;
-    backdrop-filter: blur(6px);
+    display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px;
+    border-radius: 999px; background: rgba(255,255,255,.11); border: 1px solid rgba(255,255,255,.22);
+    color: $title_color; font-size: 12.5px; font-weight: 600; letter-spacing: .06em;
+    backdrop-filter: blur(8px); box-shadow: inset 0 1px 0 rgba(255,255,255,.15);
 }
-.tg-subtitle { position: relative; z-index: 1; color: $title_color; opacity: .85; font-size: 17px; margin: 16px 0 0; }
+.tg-pill .live { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; animation: tg-pulse 2s infinite; }
+.tg-pill code { background: none; color: inherit; font-size: 12.5px; padding: 0; font-weight: 700; }
 @media (max-width: 760px) {
-    .tg-header { padding: 36px 18px 30px; border-radius: 18px; }
-    .tg-title { font-size: calc(${title_size}px * .6); }
+    .tg-header { padding: 40px 18px 34px; border-radius: 20px; }
+    .tg-title { font-size: calc(${title_size}px * .62); }
+    .tg-logo { width: 52px; height: 52px; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .tg-header .blob, .tg-title, .tg-header > *, .tg-pill .live { animation: none !important; }
 }
 
 /* ---- Text ---- */
 .stMarkdown p, .stMarkdown li { font-size: ${text_size}px; line-height: 1.7; color: $text_color; }
 .stMarkdown h1, .stMarkdown h2, .stMarkdown h3, .stMarkdown h4 { color: $heading_color !important; letter-spacing: -0.01em; }
-.tg-section-title { font-size: 26px; font-weight: 800; color: $heading_color; margin: 6px 0 16px; letter-spacing: -0.02em; }
+.tg-section-title {
+    display: flex; align-items: center; gap: 12px;
+    font-family: 'Outfit', 'Inter', sans-serif; font-size: 28px; font-weight: 800; color: $heading_color;
+    margin: 6px 0 18px; letter-spacing: -0.02em;
+}
+.tg-section-title::before {
+    content: ""; width: 6px; height: 26px; border-radius: 6px;
+    background: linear-gradient(180deg, $accent_color, color-mix(in srgb, $accent_color 40%, #a855f7));
+}
+.tg-card { transition: transform .18s ease, box-shadow .18s ease; }
+.tg-card:hover { transform: translateY(-2px); box-shadow: 0 2px 4px rgba(16,24,40,.05), 0 16px 32px -14px rgba(16,24,40,.22); }
 
 /* ---- Tabs: segmented pill bar ---- */
 .stTabs [role="tablist"] {
@@ -622,7 +665,8 @@ html, body, .stApp, .stMarkdown, p, li, td, th, label, input, textarea, button {
     box-shadow: 0 1px 2px rgba(16,24,40,.05), 0 8px 24px -12px rgba(16,24,40,.12); border: 1px solid #e8ebf2;
 }
 .tg-card h4 {
-    margin: 0 0 10px; font-size: 11.5px; font-weight: 700; color: #64748b;
+    margin: 0 0 6px !important; padding: 0 !important; line-height: 1.4 !important;
+    font-size: 11.5px !important; font-weight: 700; color: #64748b !important;
     letter-spacing: .1em; text-transform: uppercase;
 }
 [data-testid="stVerticalBlockBorderWrapper"] {
@@ -828,10 +872,19 @@ def head_picker() -> None:
 # Header & footer
 # ---------------------------------------------------------------------------
 def header(s: dict) -> None:
-    pill = f'<div class="tg-pill">{esc(s["pill_text"])}</div>' if s["pill_text"].strip() else ""
+    names, guests = online_people()
+    chips = [f'<span class="tg-pill"><span class="live"></span>{len(names) + guests} online now</span>']
+    if s["pill_text"].strip():
+        chips.insert(0, f'<span class="tg-pill">{esc(s["pill_text"])}</span>')
+    if s["server_ip"].strip():
+        chips.append(f'<span class="tg-pill">IP&nbsp;<code>{esc(s["server_ip"])}</code></span>')
     subtitle = f'<p class="tg-subtitle">{esc(s["subtitle"])}</p>' if s["subtitle"].strip() else ""
     st.markdown(
-        f'<div class="tg-header"><div class="tg-title">{esc(s["site_title"])}</div>{pill}{subtitle}</div>',
+        '<div class="tg-header"><span class="blob b1"></span><span class="blob b2"></span>'
+        f'<div class="tg-logo"><img src="data:image/png;base64,{CREEPER_ICON_PNG}" alt=""></div>'
+        '<div class="tg-kicker">Official Eaglercraft Server</div>'
+        f'<div class="tg-title">{esc(s["site_title"])}</div>{subtitle}'
+        f'<div class="tg-chips">{"".join(chips)}</div></div>',
         unsafe_allow_html=True,
     )
 
@@ -1536,6 +1589,12 @@ def is_spamming(user: str) -> bool:
     return True
 
 
+def len_all(channel: str) -> int:
+    """Total messages stored in a chat (not just the ones on screen)."""
+    with db() as conn:
+        return conn.execute("SELECT COUNT(*) FROM chat WHERE channel = ?", (channel,)).fetchone()[0]
+
+
 def rerun_chat() -> None:
     """Rerun just the chat box when possible, otherwise the whole page."""
     try:
@@ -1630,6 +1689,19 @@ def chat_room(channel: str) -> None:
             if st.button("Delete message", key=f"del_btn_{channel}", icon=":material/delete:"):
                 with db() as conn:
                     conn.execute("DELETE FROM chat WHERE id = ?", (pick,))
+                rerun_chat()
+
+            st.divider()
+            chat_name = "Staff Chat" if channel == "staff" else "Server Chat"
+            st.markdown(f"**Clear {chat_name}**")
+            sure = st.checkbox(f"Yes, permanently delete all {len_all(channel)} messages in {chat_name}",
+                               key=f"clear_ok_{channel}")
+            if st.button("Delete all messages", key=f"clear_btn_{channel}", type="primary",
+                         icon=":material/delete_sweep:", disabled=not sure):
+                with db() as conn:
+                    conn.execute("DELETE FROM chat WHERE channel = ?", (channel,))
+                st.session_state.pop(f"clear_ok_{channel}", None)
+                st.toast(f"All messages in {chat_name} were deleted.", icon=":material/delete_sweep:")
                 rerun_chat()
 
     # Admins: see and lift temporary spam bans.
@@ -1731,3 +1803,4 @@ def main() -> None:
 
 
 main()
+
